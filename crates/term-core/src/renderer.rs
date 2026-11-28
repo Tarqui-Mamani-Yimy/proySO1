@@ -551,7 +551,7 @@ impl Default for Palette {
     fn default() -> Self {
         Self {
             ansi: ANSI,
-            foreground: [220, 220, 220],
+            foreground: [0xD8, 0xDC, 0xE6],
             background: [20, 22, 28],
             cursor: None,
         }
@@ -628,23 +628,25 @@ fn indexed_rgb(index: u8) -> [u8; 3] {
     }
 }
 
+/// Built-in ANSI colours: soft, low-glare tones on the dark background
+/// (`color0`..`color15` in the config file override them).
 const ANSI: [[u8; 3]; 16] = [
-    [0, 0, 0],
-    [205, 49, 49],
-    [13, 188, 121],
-    [229, 229, 16],
-    [36, 114, 200],
-    [188, 63, 188],
-    [17, 168, 205],
-    [229, 229, 229],
-    [102, 102, 102],
-    [241, 76, 76],
-    [35, 209, 139],
-    [245, 245, 67],
-    [59, 142, 234],
-    [214, 112, 214],
-    [41, 184, 219],
-    [255, 255, 255],
+    [0x2A, 0x2E, 0x3A], // black
+    [0xEC, 0x7B, 0x86], // red
+    [0x98, 0xCB, 0x8E], // green
+    [0xE6, 0xC3, 0x84], // yellow
+    [0x7D, 0xA6, 0xF2], // blue
+    [0xC3, 0x9F, 0xEE], // magenta
+    [0x7F, 0xCE, 0xD6], // cyan
+    [0xC5, 0xCA, 0xD6], // white
+    [0x5E, 0x66, 0x78], // bright black
+    [0xF5, 0x95, 0x9E], // bright red
+    [0xB2, 0xDE, 0xA6], // bright green
+    [0xF0, 0xD5, 0xA0], // bright yellow
+    [0x9E, 0xBC, 0xF7], // bright blue
+    [0xD5, 0xBB, 0xF5], // bright magenta
+    [0xA2, 0xDE, 0xE4], // bright cyan
+    [0xEC, 0xEE, 0xF4], // bright white
 ];
 
 /// Resolves cells with the built-in palette.
@@ -1123,8 +1125,8 @@ mod tests {
 
     #[test]
     fn indexed_palette_includes_cube_grayscale_and_truecolor() {
-        assert_eq!(color_rgb(CellColor::Named(1)), [205, 49, 49]);
-        assert_eq!(color_rgb(CellColor::Named(256)), [220, 220, 220]);
+        assert_eq!(color_rgb(CellColor::Named(1)), [0xEC, 0x7B, 0x86]);
+        assert_eq!(color_rgb(CellColor::Named(256)), [0xD8, 0xDC, 0xE6]);
         assert_eq!(color_rgb(CellColor::Indexed(196)), [255, 0, 0]);
         assert_eq!(color_rgb(CellColor::Indexed(244)), [128, 128, 128]);
         assert_eq!(color_rgb(CellColor::Rgb(1, 2, 3)), [1, 2, 3]);
@@ -1167,17 +1169,18 @@ mod tests {
 
     #[test]
     fn default_palette_keeps_every_named_and_indexed_colour() {
-        // The colours resolved before palettes existed.
+        // The built-in colours, resolved without a palette.
         fn previous(color: CellColor) -> [u8; 3] {
+            const FG: [u8; 3] = [0xD8, 0xDC, 0xE6];
             match color {
                 CellColor::Rgb(r, g, b) => [r, g, b],
                 CellColor::Named(index) => match index {
                     0..=15 => ANSI[index as usize],
-                    256 => [220, 220, 220],
+                    256 => FG,
                     257 => [20, 22, 28],
                     258 => [255, 255, 255],
                     259..=266 => ANSI[(index - 259) as usize],
-                    _ => [220, 220, 220],
+                    _ => FG,
                 },
                 CellColor::Indexed(index) => indexed_rgb(index),
             }

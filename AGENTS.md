@@ -216,7 +216,8 @@ On Unix, each running `nulix` instance listens on a private Unix-domain socket. 
 
 ## Nulix Configuration
 
-At startup `nulix` and `nulix-server` read a `key = value` file (`crates/terminal/src/config.rs`, no dependency): `$NULIX_CONFIG` when non-empty, else `$XDG_CONFIG_HOME/nulix/nulix.conf`, else `$HOME/.config/nulix/nulix.conf`. Blank lines and lines starting with `#` are ignored (colours start with `#`, so there are no end-of-line comments). Keys: `font` (font file; a leading `~/` is relative to HOME), `font_size` (6-72), `shell`, `scrollback` (0-100000 lines, default 10000), `foreground`, `background`, `cursor` (block cursor fill; unset inverts the cell) and `color0`..`color15`, all colours `#rrggbb`. `NULIX_FONT`, `NULIX_FONT_SIZE` and `NULIX_SHELL` override the file. A missing default file is silent; a missing explicit file, a line without `=`, an unknown key or a bad value prints `nulix: config FILE[:LINE]: MESSAGE` and that key keeps its default, so the window still opens. Fonts and colours apply in the window (also as a `--session` client, whose frames carry symbolic colours); `shell` and `scrollback` apply where panes live (the standalone window or `nulix-server`). Changes need a restart; hot reload is not implemented. Example: `docs/nulix.conf.example`.
+At startup `nulix` and `nulix-server` read a `key = value` file (`crates/terminal/src/config.rs`, no dependency): `$NULIX_CONFIG` when non-empty, else `$XDG_CONFIG_HOME/nulix/nulix.conf`, else `$HOME/.config/nulix/nulix.conf`. Blank lines and lines starting with `#` are ignored (colours start with `#`, so there are no end-of-line comments). Keys: `font` (font file; a leading `~/` is relative to HOME), `font_size` (6-72), `shell`, `scrollback` (0-100000 lines, default 10000), `foreground`, `background`, `cursor` (block cursor fill; unset inverts the cell) and `color0`..`color15`, all colours `#rrggbb` (the built-in palette is soft,
+low-glare tones listed in the example file). `NULIX_FONT`, `NULIX_FONT_SIZE` and `NULIX_SHELL` override the file. A missing default file is silent; a missing explicit file, a line without `=`, an unknown key or a bad value prints `nulix: config FILE[:LINE]: MESSAGE` and that key keeps its default, so the window still opens. Fonts and colours apply in the window (also as a `--session` client, whose frames carry symbolic colours); `shell` and `scrollback` apply where panes live (the standalone window or `nulix-server`). Changes need a restart; hot reload is not implemented. Example: `docs/nulix.conf.example`.
 
 ## Nulix Friendly UI Mode
 
@@ -246,11 +247,13 @@ and `◆ nulix` sits at the right; when space runs out labels are truncated with
 (the active tab stays selected when another tab closes) and `+` opens a new
 tab. A bottom hint bar shows the focused pane's state (`● ejecutando` while its
 newest block runs, `○ listo` otherwise) and, right-aligned,
-`F1 ayuda  Ctrl+Shift+D dividir  Ctrl+Shift+T tab  Ctrl+Shift+A bloque
-Ctrl+Shift+O copiar` (`Cmd+Shift+D/T/A` on macOS); keys are spelled out because
+`F1 ayuda  Ctrl+Shift+D dividir  Ctrl+Shift+T tab` (`Cmd+Shift+D/T` on macOS;
+the other bindings are in the F1 help); keys are spelled out because
 common monospace fonts lack `⇧`. Hints are dropped from the right end when the
 window is narrow, so `F1 ayuda` stays longest, and clicks on the bar do nothing.
-Both bars take one cell row each from the pane area. With `NULIX_UI=up`,
+Both bars are 1.8 cell rows tall with their text centred vertically, and the
+pane area keeps 14 px from the window sides and 8 px from each bar. With a
+single visible pane, up mode draws no focus frame around it. With `NULIX_UI=up`,
 shellux prints one blank line before each primary prompt, outside every OSC 133
 block, so consecutive command blocks never touch. When `NULIX_SOCKET` is non-empty (Unix), the
 interactive REPL asks the nulix window for its UI mode before each primary

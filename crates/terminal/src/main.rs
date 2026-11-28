@@ -2783,6 +2783,8 @@ impl TerminalWindow {
         let up_cards = self.ui_mode == UiMode::Up && remote_view.is_none();
         let layout_cell_width = gpu.cell_width.ceil() as u32;
         let now = std::time::SystemTime::now();
+        // A lone pane needs no focus frame in up mode; it only adds a box.
+        let focus_frame = !up_cards || layouts.iter().filter(|l| !l.hidden).count() > 1;
         for layout in layouts.iter().filter(|layout| !layout.hidden) {
             // Both window modes reduce a pane to the same render input and the
             // same projected kitty placements, so the GPU code is shared.
@@ -2934,7 +2936,7 @@ impl TerminalWindow {
                     color,
                 );
             }
-            if focused == Some(layout.pane) {
+            if focus_frame && focused == Some(layout.pane) {
                 let border = [90, 145, 205];
                 let x = frame_rect.x as f32;
                 let y = frame_rect.y as f32;

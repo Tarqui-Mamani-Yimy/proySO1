@@ -54,12 +54,11 @@ pub const BRAND_NAME: &str = "nulix";
 // Spelled out (not ⌃⇧) because common monospace fonts lack U+21E7 and a
 // first-time viewer reads "Ctrl+Shift" faster. F1 comes first so the help
 // hint is the last one dropped on a narrow window.
-const HINTS: [(&str, &str, &str); 5] = [
+// The rest of the bindings live in the F1 help, so the bar stays quiet.
+const HINTS: [(&str, &str, &str); 3] = [
     ("F1", "F1", "ayuda"),
     ("Ctrl+Shift+D", "Cmd+Shift+D", "dividir"),
     ("Ctrl+Shift+T", "Cmd+Shift+T", "tab"),
-    ("Ctrl+Shift+A", "Cmd+Shift+A", "bloque"),
-    ("Ctrl+Shift+O", "Ctrl+Shift+O", "copiar"),
 ];
 
 /// Colour role of a chrome text segment.
@@ -92,11 +91,24 @@ fn bar_row(cell_height: f32) -> u32 {
     cell_height.ceil().max(1.0) as u32
 }
 
+/// Up-mode bar height as a multiple of the cell height, so bar text sits in
+/// vertical breathing room instead of filling a bare text row.
+pub const UP_BAR_SCALE: f32 = 1.8;
+/// Up-mode padding in pixels between the window edges and the pane area.
+pub const UP_PAD_X: u32 = 14;
+/// Up-mode padding in pixels between each bar and the pane area.
+pub const UP_PAD_Y: u32 = 8;
+
+fn up_bar(cell_height: f32) -> u32 {
+    (cell_height * UP_BAR_SCALE).ceil().max(1.0) as u32
+}
+
 /// Height of the top tab bar: classic shows it only with several tabs.
 pub fn top_bar_height(mode: UiMode, tab_count: usize, cell_height: f32) -> u32 {
     match mode {
         UiMode::Classic if tab_count <= 1 => 0,
-        _ => bar_row(cell_height),
+        UiMode::Classic => bar_row(cell_height),
+        UiMode::Up => up_bar(cell_height),
     }
 }
 
@@ -104,20 +116,32 @@ pub fn top_bar_height(mode: UiMode, tab_count: usize, cell_height: f32) -> u32 {
 pub fn bottom_bar_height(mode: UiMode, cell_height: f32) -> u32 {
     match mode {
         UiMode::Classic => 0,
-        UiMode::Up => bar_row(cell_height),
+        UiMode::Up => up_bar(cell_height),
     }
 }
 
-/// The pane area left between the top and bottom bars.
+/// The pane area left between the top and bottom bars. Up mode also keeps
+/// [`UP_PAD_X`] pixels from the side edges and [`UP_PAD_Y`] from each bar.
 pub fn content_rect(mode: UiMode, window: Rect, tab_count: usize, cell_height: f32) -> Rect {
     let top = top_bar_height(mode, tab_count, cell_height).min(window.height);
     let rest = window.height - top;
     let bottom = bottom_bar_height(mode, cell_height).min(rest);
-    Rect::new(
+    let area = Rect::new(
         window.x,
         window.y.saturating_add(top),
         window.width,
         rest - bottom,
+    );
+    if mode == UiMode::Classic {
+        return area;
+    }
+    let pad_x = UP_PAD_X.min(area.width / 2);
+    let pad_y = UP_PAD_Y.min(area.height / 2);
+    Rect::new(
+        area.x + pad_x,
+        area.y + pad_y,
+        area.width - 2 * pad_x,
+        area.height - 2 * pad_y,
     )
 }
 
@@ -420,12 +444,14 @@ pub fn up_overlay(chrome: &UpChrome<'_>) -> (Vec<OverlayRect>, Vec<OverlayText>)
             color,
         });
     };
+    // Bars are taller than a text row: centre each run vertically in its bar.
+    let line = chrome.cell_height.ceil();
     let mut text = |col: u32, top_y: f32, bar: f32, text: &str, color| {
         texts.push(OverlayText {
             left: col as f32 * cw,
-            top: top_y,
+            top: top_y + ((bar - line) / 2.0).max(0.0).floor(),
             width: (width(text) + 1) as f32 * cw,
-            height: bar,
+            height: line.min(bar),
             clip: [0, top_y as i32, chrome.width as i32, (top_y + bar) as i32],
             text: text.to_owned(),
             color,
@@ -595,23 +621,47 @@ mod tests {
     }
 
     #[test]
-    fn up_bars_take_one_cell_row_each_even_with_one_tab() {
-        assert_eq!(top_bar_height(UiMode::Up, 1, 19.2), 20);
-        assert_eq!(top_bar_height(UiMode::Up, 4, 20.0), 20);
-        assert_eq!(bottom_bar_height(UiMode::Up, 19.2), 20);
+    fn up_bars_are_taller_than_a_row_even_with_one_tab() {
+        assert_eq!(top_bar_height(UiMode::Up, 1, 19.2), 35);
+        assert_eq!(top_bar_height(UiMode::Up, 4, 20.0), 36);
+        assert_eq!(bottom_bar_height(UiMode::Up, 19.2), 35);
+    }
+
+    #[test]
+    fn up_content_is_padded_from_the_window_edges_and_bars() {
         let window = Rect::new(0, 0, 800, 600);
+        // 36 px bars, then 14 px side and 8 px top/bottom padding.
         assert_eq!(
             content_rect(UiMode::Up, window, 1, 20.0),
-            Rect::new(0, 20, 800, 560)
+            Rect::new(14, 44, 772, 512)
         );
         assert_eq!(
             content_rect(UiMode::Up, Rect::new(0, 0, 800, 30), 1, 20.0),
-            Rect::new(0, 20, 800, 0)
+            Rect::new(14, 30, 772, 0)
         );
         assert_eq!(
-            content_rect(UiMode::Up, Rect::new(0, 0, 800, 10), 1, 20.0),
-            Rect::new(0, 10, 800, 0)
+            content_rect(UiMode::Up, Rect::new(0, 0, 20, 10), 1, 20.0),
+            Rect::new(10, 10, 0, 0)
         );
+    }
+
+    #[test]
+    fn up_bar_text_is_centred_vertically_in_its_bar() {
+        let labels = vec![String::from("src")];
+        let (_, texts) = up_overlay(&UpChrome {
+            labels: &labels,
+            active: 0,
+            activity: PaneActivity::Idle,
+            macos: false,
+            width: 800,
+            height: 600,
+            cell_width: 10.0,
+            cell_height: 20.0,
+        });
+        let tab = texts.iter().find(|t| t.text == "src").unwrap();
+        assert_eq!((tab.top, tab.height), (8.0, 20.0));
+        let help = texts.iter().find(|t| t.text == "F1").unwrap();
+        assert_eq!((help.top, help.height), (564.0 + 8.0, 20.0));
     }
 
     #[test]
@@ -704,11 +754,7 @@ mod tests {
                 "Ctrl+Shift+D",
                 "dividir",
                 "Ctrl+Shift+T",
-                "tab",
-                "Ctrl+Shift+A",
-                "bloque",
-                "Ctrl+Shift+O",
-                "copiar"
+                "tab"
             ]
         );
         assert_eq!(segments[0].tone, Tone::Accent);
@@ -770,18 +816,18 @@ mod tests {
                 color,
             })
         };
-        assert!(has(0.0, 0.0, 800.0, 20.0, CHROME));
-        assert!(has(70.0, 0.0, 150.0, 20.0, ACTIVE_TAB));
-        assert!(has(70.0, 18.0, 150.0, 20.0, ACCENT));
-        assert!(has(0.0, 580.0, 800.0, 600.0, CHROME));
-        assert!(has(0.0, 580.0, 800.0, 581.0, BORDER));
-        assert!(rects.iter().all(|rect| rect.y1 <= 20.0 || rect.y0 >= 580.0));
+        assert!(has(0.0, 0.0, 800.0, 36.0, CHROME));
+        assert!(has(70.0, 0.0, 150.0, 36.0, ACTIVE_TAB));
+        assert!(has(70.0, 34.0, 150.0, 36.0, ACCENT));
+        assert!(has(0.0, 564.0, 800.0, 600.0, CHROME));
+        assert!(has(0.0, 564.0, 800.0, 565.0, BORDER));
+        assert!(rects.iter().all(|rect| rect.y1 <= 36.0 || rect.y0 >= 564.0));
         let find = |text: &str| texts.iter().find(|item| item.text == text).unwrap();
         assert_eq!((find("src").left, find("src").color), (10.0, MUTED));
         assert_eq!((find("docs").left, find("docs").color), (80.0, TEXT));
         assert_eq!(find("+").left, 160.0);
         assert_eq!((find("◆").left, find("◆").color), (720.0, ACCENT));
-        assert_eq!((find("ejecutando").top, find("●").color), (580.0, ACCENT));
+        assert_eq!((find("ejecutando").top, find("●").color), (572.0, ACCENT));
     }
 
     fn pane_layout(rect: Rect, cols: u32, rows: u32, hidden: bool) -> PaneLayout {
@@ -872,10 +918,12 @@ mod tests {
         assert_eq!(tabs.active_index(), Some(0));
         let content = content_rect(UiMode::Up, window, 2, 20.0);
         for (before, after) in classic.iter().zip(&up) {
-            // Classic with two tabs already has the tab bar; up adds the hint
-            // bar and gives up one column per pane for the card inset.
-            assert_eq!(after.rows + 1, before.rows, "{before:?} -> {after:?}");
-            assert_eq!(after.cols + 1, before.cols, "{before:?} -> {after:?}");
+            // Up adds the hint bar, taller bars, window padding and one
+            // column per pane for the card inset, so every grid shrinks.
+            assert!(after.rows < before.rows, "{before:?} -> {after:?}");
+            assert!(after.cols < before.cols, "{before:?} -> {after:?}");
+            assert!(after.rect.x >= content.x);
+            assert!(after.rect.x + after.rect.width <= content.x + content.width);
             assert!(after.rect.y >= content.y);
             assert!(after.rect.y + after.rect.height <= content.y + content.height);
         }

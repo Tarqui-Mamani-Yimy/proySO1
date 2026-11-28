@@ -2343,9 +2343,14 @@ dependencies = [
  "nu-ansi-term",
  "reedline",
  "rexpect",
+ "shellux-vault",
  "strip-ansi-escapes",
  "tempfile",
 ]
+
+[[package]]
+name = "shellux-vault"
+version = "0.1.0"
 
 [[package]]
 name = "shlex"

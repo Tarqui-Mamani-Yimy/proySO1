@@ -18,7 +18,7 @@ use epsh::error::ExitStatus;
 use epsh::eval::Shell;
 use epsh::shell_bytes::ShellBytes;
 
-use crate::vault::{Vault, Vaults, is_valid_shortcut, parse, vault_header};
+use shellux_vault::{Vault, Vaults, is_valid_shortcut, parse, vault_header};
 
 const USAGE: &str = "\
 usage: vt [list]                       list vaults and their shortcuts
@@ -523,7 +523,7 @@ fn write(path: &Path, text: &str, backup: bool) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::{add_command, command_text, new_vault, remove_command, remove_vault, show};
-    use crate::vault::parse;
+    use shellux_vault::parse;
 
     const FILE: &str = "# saved commands\n\
                         [gt] Git\n\
@@ -836,7 +836,7 @@ mod tests {
 
     #[test]
     fn new_vault_rejects_leading_dash_shortcut() {
-        let err = new_vault("", &crate::vault::Vaults::default(), "-d", "Dash").unwrap_err();
+        let err = new_vault("", &shellux_vault::Vaults::default(), "-d", "Dash").unwrap_err();
         assert!(
             err.message.contains("invalid shortcut: -d"),
             "{}",

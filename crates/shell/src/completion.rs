@@ -8,10 +8,11 @@ use std::sync::Mutex;
 
 use crate::aliases::{Aliases, SharedAliases, lock};
 pub(crate) use crate::command_word::command_position;
-use crate::vault::{Vault, VaultFile, Vaults};
+use crate::vault::VaultFile;
 use epsh::builtins::BUILTIN_NAMES;
 use epsh::eval::Shell;
 use reedline::{Completer, CompletionResult, Span, Suggestion};
+use shellux_vault::{Vault, Vaults};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CompletionContext {
@@ -662,7 +663,7 @@ mod tests {
 
     fn vault_context(cwd: &Path) -> CompletionContext {
         let mut context = context(cwd, vec![]);
-        let (vaults, diagnostics) = crate::vault::parse(
+        let (vaults, diagnostics) = shellux_vault::parse(
             "[gt] Git\n## undo the last commit\ngit reset --soft HEAD~1\ngit log --oneline -20\n\
              [echo] Shadow\nprintf shadow\n",
         );
@@ -717,7 +718,7 @@ mod tests {
     fn empty_vault_falls_back_to_command_completion() {
         let temp = tempfile::tempdir().unwrap();
         let mut context = context(temp.path(), vec![]);
-        let (vaults, diagnostics) = crate::vault::parse("[echo] Empty\n[ec] EmptyPrefix\n");
+        let (vaults, diagnostics) = shellux_vault::parse("[echo] Empty\n[ec] EmptyPrefix\n");
         assert!(diagnostics.is_empty());
         context.vaults = Arc::new(vaults);
 

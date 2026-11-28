@@ -138,7 +138,9 @@ that status as `$?`.
 ## Architecture
 
 ```
-Cargo.toml        Virtual workspace: crates/epsh, crates/shell, crates/term-core, and crates/terminal
+Cargo.toml        Virtual workspace: crates/epsh, crates/shell, crates/term-core, crates/terminal, and crates/vault
+crates/vault/
+  src/lib.rs      Pure saved-command vault file parser and default path resolution (shellux-vault)
 crates/term-core/
   src/lib.rs      Headless terminal state library (nulix-core) and public module declarations
   src/model.rs    VT model, snapshots, selection state, and OSC/block integration

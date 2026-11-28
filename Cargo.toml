@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/epsh", "crates/shell", "crates/term-core", "crates/terminal"]
+members = ["crates/epsh", "crates/shell", "crates/term-core", "crates/terminal", "crates/vault"]
 resolver = "3"
 
 [profile.dev]

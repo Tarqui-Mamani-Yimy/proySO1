@@ -1,0 +1,684 @@
+//! Left sidebar of `nulix up`: spaces (one per tab, with its git branch),
+//! coding agents running in any pane (each with a drawn badge), and the
+//! saved vaults of shellux (`odd/tasks/nulix-sidebar.md`).
+//!
+//! Layout is pure so it can be unit tested without a GPU: [`layout`] returns
+//! the rectangles, text runs and click rows of one frame, and [`hit`] maps a
+//! click to the row under it. The probes at the end ([`scan_agents`],
+//! [`git_branch`]) read `/proc` and `.git/HEAD` and run on a slow timer, never
+//! per frame.
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+
+use nulix::layout::PaneId;
+
+use crate::chrome::{ACCENT, BORDER, CHROME, MUTED, OverlayRect, OverlayText, SURFACE, TEXT};
+
+/// Sidebar width in cell columns.
+pub const SIDEBAR_COLS: u32 = 30;
+/// Row height as a multiple of the cell height.
+pub const ROW_SCALE: f32 = 1.5;
+/// Left and right text padding in pixels.
+const PAD_X: f32 = 12.0;
+/// Space above the first section and below the hide row.
+const PAD_Y: f32 = 8.0;
+/// Text colour of a badge mark, drawn on the agent's colour.
+const BADGE_TEXT: [u8; 3] = [0x14, 0x16, 0x1C];
+/// Git branch colour of the active space.
+const BRANCH: [u8; 3] = [0xC3, 0x9F, 0xEE];
+
+/// Sidebar width in pixels: zero when hidden, or when the window is so
+/// narrow that the sidebar would take more than a third of it.
+pub fn sidebar_width(visible: bool, cell_width: f32, window_width: u32) -> u32 {
+    if !visible {
+        return 0;
+    }
+    let width = (SIDEBAR_COLS as f32 * cell_width).ceil() as u32;
+    if width > window_width / 3 { 0 } else { width }
+}
+
+/// A coding agent recognised by its process name.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum AgentKind {
+    Claude,
+    Agy,
+    Codex,
+    Gemini,
+    OpenCode,
+}
+
+impl AgentKind {
+    /// The agent behind a process name (`/proc/PID/comm`).
+    pub fn from_comm(comm: &str) -> Option<Self> {
+        match comm {
+            "claude" => Some(Self::Claude),
+            "agy" | "antigravity" => Some(Self::Agy),
+            "codex" => Some(Self::Codex),
+            "gemini" => Some(Self::Gemini),
+            "opencode" => Some(Self::OpenCode),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude",
+            Self::Agy => "AGY",
+            Self::Codex => "Codex",
+            Self::Gemini => "Gemini",
+            Self::OpenCode => "OpenCode",
+        }
+    }
+
+    /// The mark drawn inside the badge: nulix's own symbol, not vendor artwork.
+    pub fn mark(self) -> &'static str {
+        match self {
+            Self::Claude => "✳",
+            Self::Agy => "▲",
+            Self::Codex => "◎",
+            Self::Gemini => "✦",
+            Self::OpenCode => "◇",
+        }
+    }
+
+    /// Badge fill, in the tool's own colour family.
+    pub fn color(self) -> [u8; 3] {
+        match self {
+            Self::Claude => [0xD9, 0x77, 0x57],
+            Self::Agy => [0x5B, 0x95, 0xF5],
+            Self::Codex => [0x3F, 0xC1, 0x9C],
+            Self::Gemini => [0x9B, 0x83, 0xF2],
+            Self::OpenCode => [0xF2, 0xB0, 0x4C],
+        }
+    }
+}
+
+/// One space (a tab): its label, git branch and whether it is selected.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Space {
+    pub label: String,
+    pub branch: Option<String>,
+    pub active: bool,
+}
+
+/// An agent running in pane `pane` of tab `tab`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Agent {
+    pub kind: AgentKind,
+    pub space: String,
+    pub tab: usize,
+    pub pane: PaneId,
+}
+
+/// One saved vault and its commands, in file order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VaultGroup {
+    pub shortcut: String,
+    pub name: String,
+    pub commands: Vec<String>,
+}
+
+/// What a click on a sidebar row does.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SidebarHit {
+    Space(usize),
+    NewSpace,
+    Agent {
+        tab: usize,
+        pane: PaneId,
+    },
+    /// Types the saved command into the focused pane without running it.
+    Command(String),
+    Hide,
+}
+
+/// Everything the sidebar draws in one frame.
+pub struct Sidebar<'a> {
+    pub spaces: &'a [Space],
+    pub agents: &'a [Agent],
+    pub vaults: &'a [VaultGroup],
+    /// Sidebar width in pixels (see [`sidebar_width`]).
+    pub width: u32,
+    pub height: u32,
+    pub cell_width: f32,
+    pub cell_height: f32,
+}
+
+/// Rectangles, text runs and clickable rows (`y0..y1`) of one frame.
+#[derive(Debug, Default)]
+pub struct SidebarLayout {
+    pub rects: Vec<OverlayRect>,
+    pub texts: Vec<OverlayText>,
+    pub hits: Vec<(f32, f32, SidebarHit)>,
+}
+
+/// The row under a click at `y`.
+pub fn hit(layout: &SidebarLayout, y: f32) -> Option<SidebarHit> {
+    layout
+        .hits
+        .iter()
+        .find(|(y0, y1, _)| (*y0..*y1).contains(&y))
+        .map(|(_, _, hit)| hit.clone())
+}
+
+/// Shortens `text` to `max` characters, ending in `…` when cut.
+fn fit(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let mut short: String = text.chars().take(max - 1).collect();
+    short.push('…');
+    short
+}
+
+struct Painter<'a> {
+    out: SidebarLayout,
+    width: f32,
+    cw: f32,
+    line: f32,
+    row: f32,
+    y: f32,
+    /// Rows stop above this line (the hide row lives below it).
+    limit: f32,
+    view: &'a Sidebar<'a>,
+}
+
+impl Painter<'_> {
+    fn columns(&self, left: f32) -> usize {
+        if self.cw <= 0.0 {
+            return 0;
+        }
+        ((self.width - PAD_X - left) / self.cw).max(0.0).floor() as usize
+    }
+
+    fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, color: [u8; 3]) {
+        self.out.rects.push(OverlayRect {
+            x0,
+            y0,
+            x1: x1.min(self.width),
+            y1,
+            color,
+        });
+    }
+
+    /// Text at pixel `left` in the row starting at `top`, cut to the sidebar.
+    fn text(&mut self, left: f32, top: f32, text: &str, color: [u8; 3]) -> f32 {
+        let text = fit(text, self.columns(left));
+        if text.is_empty() {
+            return left;
+        }
+        let chars = text.chars().count() as f32;
+        self.out.texts.push(OverlayText {
+            left,
+            top: top + ((self.row - self.line) / 2.0).max(0.0).floor(),
+            width: (chars + 1.0) * self.cw,
+            height: self.line.min(self.row),
+            clip: [0, top as i32, self.width as i32, (top + self.row) as i32],
+            text,
+            color,
+        });
+        left + chars * self.cw
+    }
+
+    /// Starts a new row when it still fits above the limit.
+    fn next_row(&mut self) -> Option<f32> {
+        (self.y + self.row <= self.limit).then(|| {
+            let top = self.y;
+            self.y += self.row;
+            top
+        })
+    }
+
+    fn header(&mut self, title: &str) -> bool {
+        let Some(top) = self.next_row() else {
+            return false;
+        };
+        self.text(PAD_X, top, title, MUTED);
+        true
+    }
+
+    fn separator(&mut self) {
+        let mid = self.y + (self.row / 2.0).floor();
+        if mid + self.row > self.limit {
+            return;
+        }
+        self.rect(PAD_X, mid, self.width - PAD_X, mid + 1.0, BORDER);
+        self.y += self.row;
+    }
+
+    fn spaces(&mut self) {
+        if !self.header("ESPACIOS") {
+            return;
+        }
+        let indent = PAD_X + 2.0 * self.cw;
+        for (index, space) in self.view.spaces.iter().enumerate() {
+            let rows = if space.branch.is_some() { 2.0 } else { 1.0 };
+            if self.y + rows * self.row > self.limit {
+                return;
+            }
+            let top = self.y;
+            let bottom = top + rows * self.row;
+            if space.active {
+                self.rect(0.0, top, self.width, bottom, SURFACE);
+                self.rect(0.0, top, 2.0, bottom, ACCENT);
+            }
+            let (dot, dot_color, label_color) = if space.active {
+                ("●", ACCENT, TEXT)
+            } else {
+                ("·", MUTED, TEXT)
+            };
+            self.text(PAD_X, top, dot, dot_color);
+            self.text(indent, top, &space.label, label_color);
+            if let Some(branch) = &space.branch {
+                let color = if space.active { BRANCH } else { MUTED };
+                self.text(indent, top + self.row, branch, color);
+            }
+            self.y = bottom;
+            self.out.hits.push((top, bottom, SidebarHit::Space(index)));
+        }
+        if let Some(top) = self.next_row() {
+            self.text(PAD_X, top, "+", ACCENT);
+            self.text(indent, top, "nuevo espacio", MUTED);
+            self.out
+                .hits
+                .push((top, top + self.row, SidebarHit::NewSpace));
+        }
+    }
+
+    fn agents(&mut self) {
+        if !self.header("AGENTES") {
+            return;
+        }
+        if self.view.agents.is_empty() {
+            if let Some(top) = self.next_row() {
+                self.text(PAD_X, top, "ninguno abierto", MUTED);
+            }
+            return;
+        }
+        for agent in self.view.agents {
+            let Some(top) = self.next_row() else { return };
+            // A square badge, one text line tall, centred in the row.
+            let size = self.line.min(self.row - 2.0).max(1.0).floor();
+            let y0 = top + ((self.row - size) / 2.0).floor();
+            let badge_w = (2.0 * self.cw).max(size);
+            self.rect(PAD_X, y0, PAD_X + badge_w, y0 + size, agent.kind.color());
+            let mark_left = PAD_X + ((badge_w - self.cw) / 2.0).floor();
+            self.text(mark_left, top, agent.kind.mark(), BADGE_TEXT);
+            let left = PAD_X + badge_w + self.cw;
+            let end = self.text(left, top, agent.kind.name(), TEXT);
+            self.text(end, top, &format!(" · {}", agent.space), MUTED);
+            self.out.hits.push((
+                top,
+                top + self.row,
+                SidebarHit::Agent {
+                    tab: agent.tab,
+                    pane: agent.pane,
+                },
+            ));
+        }
+    }
+
+    fn vaults(&mut self) {
+        if !self.header("VAULTS") {
+            return;
+        }
+        if self.view.vaults.is_empty() {
+            if let Some(top) = self.next_row() {
+                self.text(PAD_X, top, "sin vaults · vt new", MUTED);
+            }
+            return;
+        }
+        let indent = PAD_X + 2.0 * self.cw;
+        for vault in self.view.vaults {
+            let Some(top) = self.next_row() else { return };
+            let end = self.text(PAD_X, top, &vault.shortcut, ACCENT);
+            self.text(end + self.cw, top, &vault.name, TEXT);
+            for command in &vault.commands {
+                let Some(top) = self.next_row() else { return };
+                self.text(indent, top, command, MUTED);
+                self.out
+                    .hits
+                    .push((top, top + self.row, SidebarHit::Command(command.clone())));
+            }
+        }
+    }
+}
+
+/// Lays the sidebar out: background, the three sections from the top, and
+/// the hide row at the bottom. Rows that do not fit are left out.
+pub fn layout(view: &Sidebar<'_>) -> SidebarLayout {
+    let width = view.width as f32;
+    let height = view.height as f32;
+    let line = view.cell_height.ceil();
+    let row = (view.cell_height * ROW_SCALE).ceil();
+    let mut painter = Painter {
+        out: SidebarLayout::default(),
+        width,
+        cw: view.cell_width,
+        line,
+        row,
+        y: PAD_Y,
+        limit: (height - PAD_Y - row).max(0.0),
+        view,
+    };
+    if view.width == 0 || view.height == 0 {
+        return painter.out;
+    }
+    painter.rect(0.0, 0.0, width, height, CHROME);
+    painter.rect(width - 1.0, 0.0, width, height, BORDER);
+    painter.spaces();
+    painter.separator();
+    painter.agents();
+    painter.separator();
+    painter.vaults();
+    let hide_top = height - PAD_Y - row;
+    if hide_top >= PAD_Y {
+        painter.text(PAD_X, hide_top, "« ocultar", MUTED);
+        let shortcut = if cfg!(target_os = "macos") {
+            "Cmd+Shift+B"
+        } else {
+            "Ctrl+Shift+B"
+        };
+        let left = width - PAD_X - (shortcut.chars().count() as f32) * view.cell_width;
+        if left > PAD_X + 10.0 * view.cell_width {
+            painter.text(left, hide_top, shortcut, BORDER);
+        }
+        painter
+            .out
+            .hits
+            .push((hide_top, hide_top + row, SidebarHit::Hide));
+    }
+    painter.out
+}
+
+/// Agents running in each session, keyed by session id, from `/proc`.
+/// Each kind is listed once per session, in [`AgentKind`] order.
+#[cfg(target_os = "linux")]
+pub fn scan_agents() -> HashMap<i32, Vec<AgentKind>> {
+    let mut sessions: HashMap<i32, Vec<AgentKind>> = HashMap::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return sessions;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        if let Some((comm, session)) = parse_stat(&stat)
+            && let Some(kind) = AgentKind::from_comm(comm)
+        {
+            let kinds = sessions.entry(session).or_default();
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+                kinds.sort();
+            }
+        }
+    }
+    sessions
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn scan_agents() -> HashMap<i32, Vec<AgentKind>> {
+    HashMap::new()
+}
+
+/// `(comm, session)` from a `/proc/PID/stat` line:
+/// `pid (comm) state ppid pgrp session ...`; comm may hold spaces or `)`.
+pub fn parse_stat(stat: &str) -> Option<(&str, i32)> {
+    let open = stat.find('(')?;
+    let close = stat.rfind(')')?;
+    let comm = stat.get(open + 1..close)?;
+    let mut fields = stat.get(close + 1..)?.split_whitespace();
+    let session = fields.nth(3)?.parse().ok()?;
+    Some((comm, session))
+}
+
+/// The git branch of `cwd` or its nearest ancestor repository: the branch
+/// name, or the first 7 hex digits of a detached HEAD. A `.git` file
+/// (worktree or submodule) is followed through its `gitdir:` line.
+pub fn git_branch(cwd: &Path) -> Option<String> {
+    for dir in cwd.ancestors() {
+        let dot_git = dir.join(".git");
+        let git_dir = if dot_git.is_dir() {
+            dot_git
+        } else if dot_git.is_file() {
+            let text = std::fs::read_to_string(&dot_git).ok()?;
+            let target = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
+            if target.is_absolute() {
+                target
+            } else {
+                dir.join(target)
+            }
+        } else {
+            continue;
+        };
+        let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+        return branch_from_head(&head);
+    }
+    None
+}
+
+fn branch_from_head(head: &str) -> Option<String> {
+    let head = head.trim();
+    if let Some(reference) = head.strip_prefix("ref:") {
+        let reference = reference.trim();
+        return Some(
+            reference
+                .strip_prefix("refs/heads/")
+                .unwrap_or(reference)
+                .to_owned(),
+        );
+    }
+    (head.len() >= 7 && head.bytes().all(|b| b.is_ascii_hexdigit())).then(|| head[..7].to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view<'a>(spaces: &'a [Space], agents: &'a [Agent], vaults: &'a [VaultGroup]) -> Sidebar<'a> {
+        Sidebar {
+            spaces,
+            agents,
+            vaults,
+            width: 300,
+            height: 800,
+            cell_width: 10.0,
+            cell_height: 20.0,
+        }
+    }
+
+    fn texts(layout: &SidebarLayout) -> Vec<&str> {
+        layout.texts.iter().map(|t| t.text.as_str()).collect()
+    }
+
+    #[test]
+    fn sidebar_is_thirty_columns_and_hides_on_narrow_windows() {
+        assert_eq!(sidebar_width(true, 10.0, 1200), 300);
+        assert_eq!(sidebar_width(false, 10.0, 1200), 0);
+        assert_eq!(sidebar_width(true, 10.0, 899), 0);
+    }
+
+    #[test]
+    fn agents_are_recognised_by_process_name() {
+        assert_eq!(AgentKind::from_comm("claude"), Some(AgentKind::Claude));
+        assert_eq!(AgentKind::from_comm("agy"), Some(AgentKind::Agy));
+        assert_eq!(AgentKind::from_comm("codex"), Some(AgentKind::Codex));
+        assert_eq!(AgentKind::from_comm("gemini"), Some(AgentKind::Gemini));
+        assert_eq!(AgentKind::from_comm("opencode"), Some(AgentKind::OpenCode));
+        assert_eq!(AgentKind::from_comm("bash"), None);
+        assert_eq!(AgentKind::from_comm("claude-helper"), None);
+    }
+
+    #[test]
+    fn proc_stat_yields_comm_and_session_even_with_odd_names() {
+        assert_eq!(
+            parse_stat("4242 (claude) S 4000 4242 3900 34816 4242 4194560"),
+            Some(("claude", 3900))
+        );
+        assert_eq!(parse_stat("7 (a) b) R 1 7 77 0"), Some(("a) b", 77)));
+        assert_eq!(parse_stat("garbage"), None);
+    }
+
+    #[test]
+    fn head_gives_the_branch_or_a_short_detached_hash() {
+        assert_eq!(
+            branch_from_head("ref: refs/heads/feat/x\n"),
+            Some("feat/x".into())
+        );
+        assert_eq!(
+            branch_from_head("0123456789abcdef0123456789abcdef01234567\n"),
+            Some("0123456".into())
+        );
+        assert_eq!(branch_from_head("nonsense"), None);
+    }
+
+    #[test]
+    fn git_branch_walks_up_and_follows_gitdir_files() {
+        let root = std::env::temp_dir().join(format!("nulix-sidebar-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("repo/.git")).unwrap();
+        std::fs::create_dir_all(root.join("repo/src/deep")).unwrap();
+        std::fs::write(root.join("repo/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(git_branch(&root.join("repo/src/deep")), Some("main".into()));
+        std::fs::create_dir_all(root.join("worktrees/wt")).unwrap();
+        std::fs::create_dir_all(root.join("wt")).unwrap();
+        std::fs::write(root.join("worktrees/wt/HEAD"), "ref: refs/heads/feat/y\n").unwrap();
+        std::fs::write(root.join("wt/.git"), "gitdir: ../worktrees/wt\n").unwrap();
+        assert_eq!(git_branch(&root.join("wt")), Some("feat/y".into()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn spaces_list_tabs_with_branches_and_a_new_space_row() {
+        let spaces = [
+            Space {
+                label: "so1Shell".into(),
+                branch: Some("main".into()),
+                active: true,
+            },
+            Space {
+                label: "docs".into(),
+                branch: None,
+                active: false,
+            },
+        ];
+        let out = layout(&view(&spaces, &[], &[]));
+        let t = texts(&out);
+        assert_eq!(
+            &t[..9],
+            [
+                "ESPACIOS",
+                "●",
+                "so1Shell",
+                "main",
+                "·",
+                "docs",
+                "+",
+                "nuevo espacio",
+                "AGENTES"
+            ]
+        );
+        // Row 0 is the header (8..38); the active space takes two rows.
+        assert_eq!(hit(&out, 40.0), Some(SidebarHit::Space(0)));
+        assert_eq!(hit(&out, 97.0), Some(SidebarHit::Space(0)));
+        assert_eq!(hit(&out, 99.0), Some(SidebarHit::Space(1)));
+        assert_eq!(hit(&out, 129.0), Some(SidebarHit::NewSpace));
+        assert_eq!(hit(&out, 10.0), None);
+        // Active space: highlight plus a 2 px accent bar.
+        assert!(out.rects.iter().any(|r| r.color == ACCENT && r.x1 == 2.0));
+    }
+
+    #[test]
+    fn agents_show_badges_or_a_quiet_empty_line() {
+        let none = layout(&view(&[], &[], &[]));
+        assert!(texts(&none).contains(&"ninguno abierto"));
+        let agents = [Agent {
+            kind: AgentKind::Claude,
+            space: "so1Shell".into(),
+            tab: 1,
+            pane: PaneId(9),
+        }];
+        let out = layout(&view(&[], &agents, &[]));
+        let t = texts(&out);
+        assert!(t.contains(&"✳") && t.contains(&"Claude") && t.contains(&" · so1Shell"));
+        assert!(
+            out.rects
+                .iter()
+                .any(|r| r.color == AgentKind::Claude.color())
+        );
+        let claude = out.texts.iter().find(|t| t.text == "Claude").unwrap();
+        assert_eq!(
+            hit(&out, claude.top),
+            Some(SidebarHit::Agent {
+                tab: 1,
+                pane: PaneId(9)
+            })
+        );
+    }
+
+    #[test]
+    fn vault_commands_are_clickable_rows_cut_to_the_width() {
+        let vaults = [VaultGroup {
+            shortcut: "gt".into(),
+            name: "Git".into(),
+            commands: vec![
+                "git status -sb".into(),
+                "git log --oneline --graph --decorate --all -50".into(),
+            ],
+        }];
+        let out = layout(&view(&[], &[], &vaults));
+        let t = texts(&out);
+        assert!(t.contains(&"gt") && t.contains(&"Git") && t.contains(&"git status -sb"));
+        // 300 px less 12 px padding each side and a 2-cell indent: 25 columns.
+        assert!(t.contains(&"git log --oneline --grap…"));
+        let row = out
+            .texts
+            .iter()
+            .find(|t| t.text == "git status -sb")
+            .unwrap();
+        assert_eq!(
+            hit(&out, row.top),
+            Some(SidebarHit::Command("git status -sb".into()))
+        );
+        let empty = layout(&view(&[], &[], &[]));
+        assert!(texts(&empty).contains(&"sin vaults · vt new"));
+    }
+
+    #[test]
+    fn rows_stop_above_the_hide_row_and_nothing_overflows() {
+        let vaults = [VaultGroup {
+            shortcut: "gt".into(),
+            name: "Git".into(),
+            commands: (0..100).map(|i| format!("cmd {i}")).collect(),
+        }];
+        let out = layout(&view(&[], &[], &vaults));
+        let hide_top = 800.0 - 8.0 - 30.0;
+        assert_eq!(hit(&out, hide_top + 1.0), Some(SidebarHit::Hide));
+        for (y0, y1, hit) in &out.hits {
+            if *hit != SidebarHit::Hide {
+                assert!(*y1 <= hide_top, "{y0}..{y1} {hit:?}");
+            }
+        }
+        for text in &out.texts {
+            assert!(text.clip[2] <= 300);
+        }
+        assert!(
+            layout(&Sidebar {
+                width: 0,
+                ..view(&[], &[], &vaults)
+            })
+            .texts
+            .is_empty()
+        );
+    }
+}

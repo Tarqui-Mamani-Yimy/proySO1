@@ -1386,6 +1386,7 @@ dependencies = [
  "pollster",
  "portable-pty",
  "serde_json",
+ "shellux-vault",
  "vte 0.15.0",
  "wgpu",
  "winit",

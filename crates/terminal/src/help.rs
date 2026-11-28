@@ -127,6 +127,7 @@ pub fn help_groups(macos: bool) -> Vec<HelpGroup> {
                 entry("dividir ↓", format!("{cmd}+Shift+E")),
                 entry("mover foco", format!("{cmd}+{opt}+Flechas")),
                 entry("cerrar", format!("{cmd}+Shift+W")),
+                entry("barra lateral", format!("{cmd}+Shift+B")),
             ],
         ),
         group(
@@ -409,6 +410,7 @@ mod tests {
                 ("Paneles", "dividir ↓", "Ctrl+Shift+E"),
                 ("Paneles", "mover foco", "Ctrl+Alt+Flechas"),
                 ("Paneles", "cerrar", "Ctrl+Shift+W"),
+                ("Paneles", "barra lateral", "Ctrl+Shift+B"),
                 ("Tabs", "nueva", "Ctrl+Shift+T"),
                 ("Tabs", "siguiente", "Ctrl+Tab"),
                 ("Tabs", "anterior", "Ctrl+Shift+Tab"),
@@ -444,6 +446,7 @@ mod tests {
                 "Cmd+Shift+E",
                 "Cmd+Option+Flechas",
                 "Cmd+Shift+W",
+                "Cmd+Shift+B",
                 "Cmd+Shift+T",
                 "Ctrl+Tab",
                 "Ctrl+Shift+Tab",
@@ -477,16 +480,16 @@ mod tests {
     #[test]
     fn panel_is_centred_at_its_natural_size_on_a_large_window() {
         let layout = help_layout(&help_groups(false), 1600, 1000, 10.0, 20.0);
-        // Left column: "mover foco" (10) + 2 + "Ctrl+Alt+Flechas" (16) = 28;
+        // Left column: "barra lateral" (13) + 2 + "Ctrl+Alt+Flechas" (16) = 31;
         // right column: "sesión persistente" (18) + 2 + "nulix --session
-        // NAME" (20) = 40; 2 + 28 + 4 + 40 + 2 = 76 columns.
-        assert_eq!(layout.x1 - layout.x0, 760.0);
-        // 1 + title + blank + left column (3 names + 11 entries + 2 gaps) + 1.
-        assert_eq!(layout.y1 - layout.y0, 20.0 * 20.0);
-        assert_eq!(layout.x0, 420.0);
-        assert_eq!(layout.y0, 300.0);
+        // NAME" (20) = 40; 2 + 31 + 4 + 40 + 2 = 79 columns.
+        assert_eq!(layout.x1 - layout.x0, 790.0);
+        // 1 + title + blank + left column (3 names + 12 entries + 2 gaps) + 1.
+        assert_eq!(layout.y1 - layout.y0, 21.0 * 20.0);
+        assert_eq!(layout.x0, 405.0);
+        assert_eq!(layout.y0, 290.0);
         let title = text(&layout, TITLE);
-        assert_eq!((title.left, title.top), (440.0, 320.0));
+        assert_eq!((title.left, title.top), (425.0, 310.0));
         assert_eq!(title.color, TEXT);
         let close = text(&layout, "cerrar");
         // "cerrar" ends at the right padding.
@@ -497,7 +500,7 @@ mod tests {
         assert_eq!(text(&layout, "Ctrl+Shift+D").color, TEXT);
         assert_eq!(text(&layout, "dividir →").color, DESCRIPTION);
         assert_eq!(text(&layout, "nulixctl list").color, ACCENT);
-        let clip = [421, 301, 1179, 699];
+        let clip = [406, 291, 1194, 709];
         assert!(layout.texts.iter().all(|item| item.clip == clip));
     }
 

@@ -176,6 +176,7 @@ crates/terminal/
   src/glyph_cache.rs Content-keyed, LRU-bounded cache of shaped text buffers shared by all panes
   src/lib.rs      Public term-core re-exports, shell selection, and surface helpers
   src/chrome.rs   Window chrome: classic/up bar geometry, up tab bar and hint bar layout
+  src/sidebar.rs  nulix up sidebar: spaces, agent badges, vaults; /proc and .git/HEAD probes
   src/cards.rs    nulix up block cards: card geometry, state styles, status meta, durations
   src/card.wgsl   Rounded-rectangle (signed distance) shader for the block cards
   src/config.rs   Startup `key = value` configuration file (fonts, shell, scrollback, palette)
@@ -255,7 +256,25 @@ common monospace fonts lack `⇧`. Hints are dropped from the right end when the
 window is narrow, so `F1 ayuda` stays longest, and clicks on the bar do nothing.
 Both bars are 1.8 cell rows tall with their text centred vertically, and the
 pane area keeps 14 px from the window sides and 8 px from each bar. With a
-single visible pane, up mode draws no focus frame around it. With `NULIX_UI=up`,
+single visible pane, up mode draws no focus frame around it.
+A left sidebar (`crates/terminal/src/sidebar.rs`, `odd/tasks/nulix-sidebar.md`),
+30 cells wide and full height (the bars start right of it), shows three sections.
+ESPACIOS lists every tab as a space: its label, the git branch of the active
+pane's cwd (from `.git/HEAD`, following `gitdir:` files; 7 hex digits when
+detached) and the selected one highlighted; clicking selects it and `+ nuevo
+espacio` opens a tab. AGENTES lists coding agents running in any pane, found by
+process name (`claude`, `agy`, `codex`, `gemini`, `opencode`) among the
+processes of that pane's session, each with a coloured badge (nulix's own marks
+`✳ ▲ ◎ ✦ ◇`, not vendor logos) and its space; clicking one focuses its tab and
+pane; with none it reads `ninguno abierto`. VAULTS lists shellux's vaults
+(`shortcut name` then each command, parsed by the shared `crates/vault` crate
+from `$SHELLUX_VAULT` or `$HOME/.shellux_vault` as seen by nulix), and clicking a
+command types it into the focused pane without running it; with none it reads
+`sin vaults · vt new`. Rows that do not fit are left out. `« ocultar` at the
+bottom or Ctrl+Shift+B (Cmd+Shift+B on macOS) hides and shows it, laying the
+panes out again; it is also left out when it would take more than a third of the
+window. Agents, branches and vaults are probed every 2 seconds while it is shown
+(and redrawn only on a change). Classic mode and `nulix --session` have no sidebar. With `NULIX_UI=up`,
 shellux prints one blank line before each primary prompt, outside every OSC 133
 block, so consecutive command blocks never touch. When `NULIX_SOCKET` is non-empty (Unix), the
 interactive REPL asks the nulix window for its UI mode before each primary
@@ -288,7 +307,8 @@ cards on the alternate screen, and `nulix --session` keeps the classic look.
 F1 (without modifiers) opens a help overlay (`crates/terminal/src/help.rs`): a
 `#08090C` scrim at 62% over the whole window and a centred rounded panel (fill
 `#1B1E26`, 1 px `#3A4150` border) titled `Atajos de nulix` with `Esc cerrar`,
-listing the real bindings in two columns: PANELES, TABS and COPIAR on the left,
+listing the real bindings in two columns: PANELES (including `barra lateral`
+Ctrl+Shift+B), TABS and COPIAR on the left,
 BLOQUES, SESIÓN (`nulixctl list`, `nulixctl wait`, `nulix --session NAME`) and
 VAULT (`ATAJO + Tab`, `vt list`, `vt new ATAJO NOMBRE`, `vt add ATAJO CMD`), both in
 `#69A5DC`, on the right, with the macOS `Cmd` variants on macOS. While it is

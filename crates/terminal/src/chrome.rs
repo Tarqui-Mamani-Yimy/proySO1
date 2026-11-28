@@ -413,6 +413,9 @@ pub struct UpChrome<'a> {
     pub active: usize,
     pub activity: PaneActivity,
     pub macos: bool,
+    /// Left edge of the bars in pixels (the sidebar width); `width` is the
+    /// bars' own width to the right of it.
+    pub left: u32,
     pub width: u32,
     pub height: u32,
     pub cell_width: f32,
@@ -493,6 +496,18 @@ pub fn up_overlay(chrome: &UpChrome<'_>) -> (Vec<OverlayRect>, Vec<OverlayText>)
                 &segment.text,
                 segment.tone.color(),
             );
+        }
+    }
+    let left = chrome.left as f32;
+    if left > 0.0 {
+        for rect in &mut rects {
+            rect.x0 += left;
+            rect.x1 += left;
+        }
+        for text in &mut texts {
+            text.left += left;
+            text.clip[0] += chrome.left as i32;
+            text.clip[2] += chrome.left as i32;
         }
     }
     (rects, texts)
@@ -653,6 +668,7 @@ mod tests {
             active: 0,
             activity: PaneActivity::Idle,
             macos: false,
+            left: 0,
             width: 800,
             height: 600,
             cell_width: 10.0,
@@ -802,6 +818,7 @@ mod tests {
             active: 1,
             activity: PaneActivity::Running,
             macos: false,
+            left: 0,
             width: 800,
             height: 600,
             cell_width: 10.0,

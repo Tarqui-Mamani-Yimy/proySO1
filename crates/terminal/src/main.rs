@@ -2,6 +2,7 @@ mod cards;
 mod chrome;
 mod glyph_cache;
 mod help;
+mod sidebar;
 
 use chrome::UiMode;
 use glyph_cache::{FontMetricsKey, GlyphKey, ShapedBufferCache, TextKey};
@@ -51,11 +52,11 @@ use nulix::{
     },
 };
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsString,
     path::PathBuf,
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use winit::dpi::PhysicalPosition;
 use winit::{
@@ -104,7 +105,34 @@ struct TerminalWindow {
     ui_mode: UiMode,
     /// Up mode: the F1 help overlay is shown (see `help.rs`).
     help_open: bool,
+    /// Up mode: the left sidebar and its slowly refreshed probes.
+    sidebar: SidebarState,
 }
+
+/// Up-mode sidebar state: whether it is shown, and what the probes found at
+/// the last refresh (agents per pane, branch per cwd, saved vaults).
+struct SidebarState {
+    visible: bool,
+    agents: BTreeMap<PaneId, Vec<sidebar::AgentKind>>,
+    branches: HashMap<PathBuf, Option<String>>,
+    vaults: Vec<sidebar::VaultGroup>,
+    refresh_at: Option<Instant>,
+}
+
+impl Default for SidebarState {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            agents: BTreeMap::new(),
+            branches: HashMap::new(),
+            vaults: Vec::new(),
+            refresh_at: None,
+        }
+    }
+}
+
+/// How often the sidebar probes `/proc`, `.git/HEAD` and the vault file.
+const SIDEBAR_REFRESH: Duration = Duration::from_secs(2);
 
 /// Window state of `nulix --session NAME`: the server owns PTYs and models,
 /// so this holds only the attach stream, the frame store, and per-pane
@@ -754,6 +782,53 @@ fn tab_index_at(x: f64, width: u32, count: usize) -> Option<usize> {
     Some(((x / f64::from(width) * count as f64).floor() as usize).min(count - 1))
 }
 
+/// Up-mode sidebar width in pixels: `nulix up` in the standalone window only.
+fn sidebar_px(mode: UiMode, visible: bool, cell_width: f32, width: u32, remote: bool) -> u32 {
+    if mode != UiMode::Up || remote {
+        return 0;
+    }
+    sidebar::sidebar_width(visible, cell_width, width)
+}
+
+/// Ctrl+Shift+B (Cmd+Shift+B on macOS) shows or hides the up-mode sidebar.
+fn sidebar_shortcut(key: &Key, mods: KeyModifiers, macos: bool) -> bool {
+    let command = if macos { mods.super_key } else { mods.control };
+    matches!(key, Key::Character(text) if command && mods.shift && text.eq_ignore_ascii_case("b"))
+}
+
+/// The saved vaults shown in the sidebar: the file shellux uses
+/// (`$SHELLUX_VAULT`, else `$HOME/.shellux_vault`), parsed by the shared
+/// `shellux-vault` crate. A missing or unreadable file shows no vaults; its
+/// diagnostics are shellux's to report.
+fn load_vault_groups() -> Vec<sidebar::VaultGroup> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let vault_env = std::env::var_os("SHELLUX_VAULT");
+    let home = std::env::var_os("HOME");
+    let Some((path, _)) = shellux_vault::default_path(vault_env.as_deref(), home.as_deref(), &cwd)
+    else {
+        return Vec::new();
+    };
+    std::fs::read_to_string(path)
+        .map(|text| vault_groups(&text))
+        .unwrap_or_default()
+}
+
+fn vault_groups(text: &str) -> Vec<sidebar::VaultGroup> {
+    let (vaults, _) = shellux_vault::parse(text);
+    vaults
+        .iter()
+        .map(|vault| sidebar::VaultGroup {
+            shortcut: vault.shortcut.clone(),
+            name: vault.name.clone(),
+            commands: vault
+                .commands
+                .iter()
+                .map(|command| command.run.clone())
+                .collect(),
+        })
+        .collect()
+}
+
 fn tab_shortcut(
     key: &Key,
     mods: KeyModifiers,
@@ -1369,6 +1444,7 @@ impl TerminalWindow {
             remote: session_socket.map(RemoteClient::new),
             ui_mode,
             help_open: false,
+            sidebar: SidebarState::default(),
         }
     }
     fn initialize(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
@@ -1666,7 +1742,7 @@ impl TerminalWindow {
         let tabs = TabSet::new(
             chrome::content_rect(
                 self.ui_mode,
-                Rect::new(0, 0, width, height),
+                self.chrome_window(width, height, physical_cell_width),
                 1,
                 physical_cell_height,
             ),
@@ -1756,10 +1832,11 @@ impl TerminalWindow {
             return;
         };
         let cell = CellSize::new(gpu.cell_width.ceil() as u32, gpu.cell_height.ceil() as u32);
+        let sidebar = sidebar_px(self.ui_mode, self.sidebar.visible, gpu.cell_width, w, false);
         let layouts = chrome::relayout_tabs(
             self.ui_mode,
             tabs,
-            Rect::new(0, 0, w, h),
+            Rect::new(sidebar, 0, w - sidebar, h),
             cell,
             gpu.cell_height,
         );
@@ -2076,6 +2153,149 @@ impl TerminalWindow {
         })
     }
 
+    /// Up-mode sidebar width in pixels for the current window (0 when hidden).
+    fn sidebar_width(&self) -> u32 {
+        self.gpu.as_ref().map_or(0, |gpu| {
+            sidebar_px(
+                self.ui_mode,
+                self.sidebar.visible,
+                gpu.cell_width,
+                gpu.config.width,
+                self.remote.is_some(),
+            )
+        })
+    }
+
+    /// The window area right of the sidebar, where the bars and panes live.
+    fn chrome_window(&self, width: u32, height: u32, cell_width: f32) -> Rect {
+        let left = sidebar_px(
+            self.ui_mode,
+            self.sidebar.visible,
+            cell_width,
+            width,
+            self.remote.is_some(),
+        );
+        Rect::new(left, 0, width - left, height)
+    }
+
+    /// The sidebar of this frame from the tabs and the last probe results.
+    fn sidebar_layout(&self) -> sidebar::SidebarLayout {
+        let width = self.sidebar_width();
+        let (Some(gpu), Some(tabs)) = (self.gpu.as_ref(), self.tabs.as_ref()) else {
+            return sidebar::SidebarLayout::default();
+        };
+        if width == 0 {
+            return sidebar::SidebarLayout::default();
+        }
+        let labels = self.local_tab_labels();
+        let active = tabs.active_index();
+        let mut spaces = Vec::new();
+        let mut agents = Vec::new();
+        for (index, tab) in tabs.tabs().iter().enumerate() {
+            let label = labels.get(index).cloned().unwrap_or_default();
+            let branch = self
+                .panes
+                .get(&tab.active_pane())
+                .and_then(|pane| self.sidebar.branches.get(&pane.cwd).cloned().flatten());
+            for layout in tab.layout() {
+                for kind in self.sidebar.agents.get(&layout.pane).into_iter().flatten() {
+                    agents.push(sidebar::Agent {
+                        kind: *kind,
+                        space: label.clone(),
+                        tab: index,
+                        pane: layout.pane,
+                    });
+                }
+            }
+            spaces.push(sidebar::Space {
+                label,
+                branch,
+                active: active == Some(index),
+            });
+        }
+        sidebar::layout(&sidebar::Sidebar {
+            spaces: &spaces,
+            agents: &agents,
+            vaults: &self.sidebar.vaults,
+            width,
+            height: gpu.config.height,
+            cell_width: gpu.cell_width,
+            cell_height: gpu.cell_height,
+        })
+    }
+
+    /// Probes agents per pane, git branches per cwd and the saved vaults;
+    /// returns whether anything the sidebar shows changed.
+    fn refresh_sidebar(&mut self) -> bool {
+        let sessions = sidebar::scan_agents();
+        let mut agents = BTreeMap::new();
+        let mut branches = HashMap::new();
+        for (id, pane) in &self.panes {
+            if let Some(pid) = pane.pty.process_id() {
+                #[cfg(unix)]
+                let session = unsafe { libc::getsid(pid as libc::pid_t) };
+                #[cfg(not(unix))]
+                let session = pid as i32;
+                if let Some(kinds) = sessions.get(&session) {
+                    agents.insert(*id, kinds.clone());
+                }
+            }
+            branches
+                .entry(pane.cwd.clone())
+                .or_insert_with(|| sidebar::git_branch(&pane.cwd));
+        }
+        let vaults = load_vault_groups();
+        let changed = agents != self.sidebar.agents
+            || branches != self.sidebar.branches
+            || vaults != self.sidebar.vaults;
+        self.sidebar.agents = agents;
+        self.sidebar.branches = branches;
+        self.sidebar.vaults = vaults;
+        changed
+    }
+
+    /// Shows or hides the up-mode sidebar; panes are laid out again.
+    fn toggle_sidebar(&mut self) {
+        self.sidebar.visible = !self.sidebar.visible;
+        self.sidebar.refresh_at = None;
+        if let Some(gpu) = self.gpu.as_ref() {
+            self.resize(gpu.config.width, gpu.config.height);
+        }
+        self.request_redraw();
+    }
+
+    /// Handles a primary press on the sidebar; returns whether it landed there.
+    fn sidebar_click(&mut self, event_loop: &ActiveEventLoop) -> bool {
+        let width = self.sidebar_width();
+        let x = self.cursor_position.x;
+        if width == 0 || !(0.0..f64::from(width)).contains(&x) {
+            return false;
+        }
+        let layout = self.sidebar_layout();
+        match sidebar::hit(&layout, self.cursor_position.y as f32) {
+            Some(sidebar::SidebarHit::Space(index)) => {
+                self.apply_tab_action(TabAction::Select(index), event_loop);
+            }
+            Some(sidebar::SidebarHit::NewSpace) => {
+                self.apply_tab_action(TabAction::New, event_loop);
+            }
+            Some(sidebar::SidebarHit::Agent { tab, pane }) => {
+                self.apply_tab_action(TabAction::Select(tab), event_loop);
+                self.focus_pane_id(pane);
+                self.request_redraw();
+            }
+            Some(sidebar::SidebarHit::Command(text)) => {
+                if self.write_focused(text.as_bytes()).is_ok() {
+                    self.scroll_focused_to_bottom();
+                }
+                self.request_redraw();
+            }
+            Some(sidebar::SidebarHit::Hide) => self.toggle_sidebar(),
+            None => {}
+        }
+        true
+    }
+
     fn refresh_window_title(&self) {
         let Some(window) = &self.window else { return };
         if let Some(remote) = &self.remote {
@@ -2387,7 +2607,15 @@ impl TerminalWindow {
         let Some(gpu) = self.gpu.as_ref() else {
             return false;
         };
-        let (x, y) = (self.cursor_position.x, self.cursor_position.y);
+        let left = self.sidebar_width();
+        let (x, y) = (
+            self.cursor_position.x - f64::from(left),
+            self.cursor_position.y,
+        );
+        if x < 0.0 {
+            return false;
+        }
+        let bars_width = gpu.config.width - left;
         let window_height = f64::from(gpu.config.height);
         let top = chrome::top_bar_height(UiMode::Up, self.tab_count(), gpu.cell_height);
         let bottom = chrome::bottom_bar_height(UiMode::Up, gpu.cell_height);
@@ -2397,10 +2625,10 @@ impl TerminalWindow {
         if !(0.0..f64::from(top)).contains(&y) {
             return false;
         }
-        let Some(column) = chrome::column_at(x, gpu.cell_width, gpu.config.width) else {
+        let Some(column) = chrome::column_at(x, gpu.cell_width, bars_width) else {
             return true;
         };
-        let columns = (gpu.config.width as f32 / gpu.cell_width).floor() as u32;
+        let columns = (bars_width as f32 / gpu.cell_width).floor() as u32;
         let labels = self.local_tab_labels();
         let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
         let bar = chrome::up_tab_bar(&labels, columns);
@@ -2741,6 +2969,8 @@ impl TerminalWindow {
         let focused_activity = focused
             .and_then(|pane| self.panes.get(&pane))
             .map_or(PaneActivity::Unknown, |pane| pane.model.blocks().activity());
+        let sidebar_left = self.sidebar_width();
+        let sidebar_layout = self.sidebar_layout();
         let Some(gpu) = self.gpu.as_mut() else {
             return Ok(FrameRecovery::WaitForEvent);
         };
@@ -3339,13 +3569,14 @@ impl TerminalWindow {
             gpu.queue.submit([encoder.finish()]);
         }
         // Window chrome: the classic tab bar (several tabs only) or `nulix up`'s bars.
-        let (chrome_rects, chrome_texts) = match self.ui_mode {
+        let (mut chrome_rects, mut chrome_texts) = match self.ui_mode {
             UiMode::Up => chrome::up_overlay(&chrome::UpChrome {
                 labels: &tab_labels,
                 active: active_tab_index,
                 activity: focused_activity,
                 macos: cfg!(target_os = "macos"),
-                width: gpu.config.width,
+                left: sidebar_left,
+                width: gpu.config.width - sidebar_left,
                 height: gpu.config.height,
                 cell_width: gpu.cell_width,
                 cell_height: gpu.cell_height,
@@ -3358,6 +3589,8 @@ impl TerminalWindow {
             ),
             UiMode::Classic => (Vec::new(), Vec::new()),
         };
+        chrome_rects.extend(sidebar_layout.rects);
+        chrome_texts.extend(sidebar_layout.texts);
         if !chrome_rects.is_empty() || !chrome_texts.is_empty() {
             gpu.vertices.clear();
             for rect in &chrome_rects {
@@ -3656,6 +3889,14 @@ impl ApplicationHandler<UserEvent> for TerminalWindow {
                     }
                     HelpRoute::PassThrough => {}
                 }
+                if self.ui_mode == UiMode::Up
+                    && self.remote.is_none()
+                    && sidebar_shortcut(&event.logical_key, mods, cfg!(target_os = "macos"))
+                {
+                    self.toggle_sidebar();
+                    self.consumed_keys.mark(event.physical_key);
+                    return;
+                }
                 let tab_count = self.tab_count();
                 let active_tab_index = self.active_tab_index();
                 if let Some(action) = tab_shortcut(
@@ -3809,7 +4050,7 @@ impl ApplicationHandler<UserEvent> for TerminalWindow {
                 }
                 if state == PointerState::Pressed
                     && button == PointerButton::Primary
-                    && self.up_chrome_click(event_loop)
+                    && (self.sidebar_click(event_loop) || self.up_chrome_click(event_loop))
                 {
                     return;
                 }
@@ -4011,6 +4252,16 @@ impl ApplicationHandler<UserEvent> for TerminalWindow {
         if redraw {
             self.request_redraw();
         }
+        if self.ui_mode == UiMode::Up && self.remote.is_none() && self.sidebar.visible {
+            if self.sidebar.refresh_at.is_none_or(|at| at <= now) {
+                if self.refresh_sidebar() {
+                    self.request_redraw();
+                }
+                self.sidebar.refresh_at = Some(now + SIDEBAR_REFRESH);
+            }
+        } else {
+            self.sidebar.refresh_at = None;
+        }
         let attach_deadline = self
             .remote
             .as_ref()
@@ -4019,6 +4270,7 @@ impl ApplicationHandler<UserEvent> for TerminalWindow {
             (!self.panes.is_empty()).then_some(self.next_exit_poll),
             self.retry_redraw_at,
             self.running_tick_at,
+            self.sidebar.refresh_at,
             attach_deadline,
         ]
         .into_iter()
@@ -4720,6 +4972,61 @@ mod tests {
         assert!(!tab_action_changes_geometry(TabAction::Select(1)));
         assert!(tab_action_changes_geometry(TabAction::New));
         assert!(tab_action_changes_geometry(TabAction::Close));
+    }
+
+    #[test]
+    fn sidebar_vaults_follow_the_shared_parser_in_file_order() {
+        let groups = super::vault_groups(
+            "[gt] Git\n## undo\ngit reset --soft HEAD~1\ngit status\n[srv]\nbad [\n[ -f x ] && ls\n",
+        );
+        assert_eq!(groups.len(), 2);
+        assert_eq!(
+            (groups[0].shortcut.as_str(), groups[0].name.as_str()),
+            ("gt", "Git")
+        );
+        assert_eq!(
+            groups[0].commands,
+            ["git reset --soft HEAD~1", "git status"]
+        );
+        assert_eq!(
+            (groups[1].shortcut.as_str(), groups[1].name.as_str()),
+            ("srv", "srv")
+        );
+        assert_eq!(groups[1].commands, ["bad [", "[ -f x ] && ls"]);
+    }
+
+    #[test]
+    fn sidebar_shortcut_is_ctrl_shift_b_or_cmd_shift_b() {
+        let control_shift = Modifiers {
+            control: true,
+            shift: true,
+            ..Modifiers::default()
+        };
+        let super_shift = Modifiers {
+            super_key: true,
+            shift: true,
+            ..Modifiers::default()
+        };
+        let b = Key::Character("B".into());
+        assert!(super::sidebar_shortcut(&b, control_shift, false));
+        assert!(super::sidebar_shortcut(&b, super_shift, true));
+        assert!(!super::sidebar_shortcut(&b, control_shift, true));
+        assert!(!super::sidebar_shortcut(
+            &Key::Character("t".into()),
+            control_shift,
+            false
+        ));
+    }
+
+    #[test]
+    fn sidebar_takes_width_only_in_standalone_up_mode() {
+        assert_eq!(super::sidebar_px(UiMode::Up, true, 10.0, 1200, false), 300);
+        assert_eq!(super::sidebar_px(UiMode::Up, false, 10.0, 1200, false), 0);
+        assert_eq!(super::sidebar_px(UiMode::Up, true, 10.0, 1200, true), 0);
+        assert_eq!(
+            super::sidebar_px(UiMode::Classic, true, 10.0, 1200, false),
+            0
+        );
     }
 
     #[test]

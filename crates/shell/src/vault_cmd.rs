@@ -8,6 +8,7 @@
 //! It is registered by the interactive REPL only. The name is not `vault`
 //! because that is HashiCorp Vault's command.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -17,7 +18,7 @@ use epsh::error::ExitStatus;
 use epsh::eval::Shell;
 use epsh::shell_bytes::ShellBytes;
 
-use crate::vault::{Vault, Vaults, is_shortcut_char, parse, vault_header};
+use crate::vault::{Vault, Vaults, is_valid_shortcut, parse, vault_header};
 
 const USAGE: &str = "\
 usage: vt [list]                       list vaults and their shortcuts
@@ -129,8 +130,10 @@ fn run(shell: &Shell, args: &[String]) -> Result<String, Failure> {
             else {
                 return Err(usage_error("add needs a SHORTCUT and a COMMAND"));
             };
+            let vault = find(&vaults, shortcut)?;
+            reject_duplicate_headers(&text, shortcut, path)?;
             let command = command_text(words);
-            let edited = add_command(&text, find(&vaults, shortcut)?, &command, description)?;
+            let edited = add_command(&text, vault, &command, description)?;
             write(path, &edited, false)?;
             Ok(format!("saved in {shortcut}: {}\n", command.trim()))
         }
@@ -141,6 +144,7 @@ fn run(shell: &Shell, args: &[String]) -> Result<String, Failure> {
                 _ => return Err(usage_error("rm needs a SHORTCUT and an optional N")),
             };
             let vault = find(&vaults, shortcut)?;
+            reject_duplicate_headers(&text, shortcut, path)?;
             let (edited, removed) = match number {
                 None => (
                     remove_vault(&text, vault),
@@ -192,6 +196,31 @@ fn find<'a>(vaults: &'a Vaults, shortcut: &str) -> Result<&'a Vault, Failure> {
     })
 }
 
+fn reject_duplicate_headers(text: &str, shortcut: &str, path: &Path) -> Result<(), Failure> {
+    let has_duplicate = text
+        .lines()
+        .filter_map(|raw| {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            match vault_header(line) {
+                Some(Ok((header_shortcut, _))) if header_shortcut == shortcut => Some(()),
+                _ => None,
+            }
+        })
+        .nth(1)
+        .is_some();
+    if has_duplicate {
+        Err(failure(format!(
+            "{shortcut}: duplicate vault headers in {}; fix the file first",
+            path.display()
+        )))
+    } else {
+        Ok(())
+    }
+}
+
 /// One argument is saved as typed (so `'a | b'` keeps its pipe); several
 /// arguments are joined with each word quoted as needed, so
 /// `git commit -m "fix bug"` is saved as `git commit -m 'fix bug'`.
@@ -206,8 +235,15 @@ fn command_text(words: &[String]) -> String {
     }
 }
 
-/// A word the shell reads back unchanged: bare when safe, else single-quoted.
-fn quote_word(word: &str) -> String {
+fn is_shell_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+fn quote_plain(word: &str) -> String {
     let safe = !word.is_empty()
         && word
             .chars()
@@ -217,6 +253,21 @@ fn quote_word(word: &str) -> String {
     } else {
         format!("'{}'", word.replace('\'', "'\\''"))
     }
+}
+
+/// A word the shell reads back unchanged: bare when safe, else single-quoted.
+/// `NAME=VALUE` with a valid shell identifier quotes only `VALUE` so prefix
+/// assignments keep working.
+fn quote_word(word: &str) -> String {
+    if let Some((name, value)) = word.split_once('=')
+        && is_shell_identifier(name)
+    {
+        if value.is_empty() {
+            return word.to_owned();
+        }
+        return format!("{name}={}", quote_plain(value));
+    }
+    quote_plain(word)
 }
 
 fn count(commands: usize) -> String {
@@ -280,9 +331,9 @@ fn lines(text: &str) -> Vec<String> {
 
 /// Append `[SHORTCUT] NAME`, separated from earlier content by a blank line.
 fn new_vault(text: &str, vaults: &Vaults, shortcut: &str, name: &str) -> Result<String, Failure> {
-    if shortcut.is_empty() || !shortcut.chars().all(is_shortcut_char) {
+    if !is_valid_shortcut(shortcut) {
         return Err(failure(format!(
-            "invalid shortcut: {shortcut} (use letters, digits and _ - . , @ % +)"
+            "invalid shortcut: {shortcut} (use letters, digits and _ - . , @ % +; cannot start with -)"
         )));
     }
     if vaults.find(shortcut).is_some() {
@@ -341,7 +392,7 @@ fn remove_vault(text: &str, vault: &Vault) -> String {
     lines.concat()
 }
 
-/// Drop command `index` (1-based) and its `##` description line.
+/// Drop command `index` (1-based) and all `##` description lines before it.
 fn remove_command(text: &str, vault: &Vault, index: usize) -> String {
     let command = &vault.commands[index - 1];
     lines(text)
@@ -349,7 +400,7 @@ fn remove_command(text: &str, vault: &Vault, index: usize) -> String {
         .enumerate()
         .filter(|(n, _)| {
             let line = n + 1;
-            line != command.line && Some(line) != command.description_line
+            line != command.line && !command.description_lines.contains(&line)
         })
         .map(|(_, line)| line)
         .collect()
@@ -369,38 +420,101 @@ fn backup_path(path: &Path) -> PathBuf {
     PathBuf::from(backup)
 }
 
-/// Replace the vault file (its symlink target) through a temporary file,
-/// keeping its permissions; a new file is private (0600) since saved
-/// commands may hold secrets. `backup` first copies the old file to `.bak`.
-fn write(path: &Path, text: &str, backup: bool) -> Result<(), Failure> {
-    let fail = |error: io::Error| failure(format!("{}: {error}", path.display()));
-    let target = match fs::canonicalize(path) {
-        Ok(target) => target,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
-        Err(error) => return Err(fail(error)),
-    };
-    let mode = fs::metadata(&target).map_or(0o600, |metadata| metadata.permissions().mode());
-    if backup && target.exists() {
-        fs::copy(&target, backup_path(path)).map_err(fail)?;
+const MAX_SYMLINK_HOPS: usize = 40;
+const MAX_TEMP_ATTEMPTS: u64 = 1024;
+
+/// Follow symlinks up to 40 hops so a dangling symlink yields its final target
+/// path; non-symlink paths are returned as is.
+fn resolve_target(path: &Path) -> io::Result<PathBuf> {
+    let mut current = path.to_path_buf();
+    for _ in 0..MAX_SYMLINK_HOPS {
+        let metadata = match fs::symlink_metadata(&current) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(current),
+            Err(error) => return Err(error),
+        };
+        if !metadata.file_type().is_symlink() {
+            return Ok(current);
+        }
+        let link = fs::read_link(&current)?;
+        current = if link.is_absolute() {
+            link
+        } else {
+            current
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map_or(link.clone(), |parent| parent.join(&link))
+        };
     }
-    let mut temporary = target.as_os_str().to_owned();
-    temporary.push(format!(".vt-{}", std::process::id()));
-    let temporary = PathBuf::from(temporary);
-    let result = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temporary)
-        .and_then(|mut file| {
-            file.write_all(text.as_bytes())?;
-            file.set_permissions(fs::Permissions::from_mode(mode))?;
-            file.sync_all()
-        })
-        .and_then(|()| fs::rename(&temporary, &target));
+    Err(io::Error::from_raw_os_error(libc::ELOOP))
+}
+
+fn temp_path(dest: &Path, counter: u64) -> io::Result<PathBuf> {
+    let file_name = dest
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
+    let mut name = OsString::from(".");
+    name.push(file_name);
+    name.push(format!(".vt-{}-{counter}", std::process::id()));
+    Ok(match dest.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
+        _ => PathBuf::from(name),
+    })
+}
+
+fn create_temp(dest: &Path) -> io::Result<(PathBuf, fs::File)> {
+    for counter in 0..MAX_TEMP_ATTEMPTS {
+        let path = temp_path(dest, counter)?;
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate temporary file",
+    ))
+}
+
+fn write_atomic(dest: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+    let (temporary, mut file) = create_temp(dest)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, dest)
+    })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    result.map_err(fail)
+    result
+}
+
+/// Replace the vault file (its symlink target) through a temporary file,
+/// keeping its permission bits; a new file is private (0600) since saved
+/// commands may hold secrets. `backup` first writes the old file to `FILE.bak`
+/// atomically with mode 0600 (replacing any symlink at `FILE.bak`).
+fn write(path: &Path, text: &str, backup: bool) -> Result<(), Failure> {
+    let fail = |error: io::Error| failure(format!("{}: {error}", path.display()));
+    let target = resolve_target(path).map_err(fail)?;
+    let existing_mode = match fs::metadata(&target) {
+        Ok(metadata) => Some(metadata.permissions().mode() & 0o7777),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(fail(error)),
+    };
+    if backup && existing_mode.is_some() {
+        let old_bytes = fs::read(&target).map_err(fail)?;
+        write_atomic(&backup_path(path), &old_bytes, 0o600).map_err(fail)?;
+    }
+    let mode = existing_mode.unwrap_or(0o600);
+    write_atomic(&target, text.as_bytes(), mode).map_err(fail)
 }
 
 #[cfg(test)]
@@ -558,5 +672,172 @@ mod tests {
         // One argument is kept as typed, pipes and quotes included.
         let one = [String::from("git log --oneline | head -5")];
         assert_eq!(command_text(&one), "git log --oneline | head -5");
+    }
+
+    #[test]
+    fn write_follows_dangling_symlink_and_creates_target() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("real_vault");
+        let mid = temp.path().join("mid_link");
+        let link = temp.path().join("link_vault");
+        symlink("real_vault", &mid).unwrap();
+        symlink("mid_link", &link).unwrap();
+
+        super::write(&link, "[gt] Git\n", false).unwrap();
+
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            std::fs::symlink_metadata(&mid)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "[gt] Git\n");
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let loop_a = temp.path().join("loop_a");
+        let loop_b = temp.path().join("loop_b");
+        symlink(&loop_b, &loop_a).unwrap();
+        symlink(&loop_a, &loop_b).unwrap();
+        assert!(super::write(&loop_a, "[gt] Git\n", false).is_err());
+    }
+
+    #[test]
+    fn write_backup_replaces_symlink_and_uses_0600_even_for_readonly_vault() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let temp = tempfile::tempdir().unwrap();
+        let vault = temp.path().join("vault");
+        let backup = super::backup_path(&vault);
+        let victim = temp.path().join("victim");
+        std::fs::write(&vault, "[gt] Git\ngit status\ngit diff\n").unwrap();
+        std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o400)).unwrap();
+        std::fs::write(&victim, "keep me\n").unwrap();
+        symlink(&victim, &backup).unwrap();
+
+        super::write(&vault, "[gt] Git\ngit status\n", true).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me\n");
+        let backup_meta = std::fs::symlink_metadata(&backup).unwrap();
+        assert!(!backup_meta.file_type().is_symlink());
+        assert_eq!(backup_meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::read_to_string(&backup).unwrap(),
+            "[gt] Git\ngit status\ngit diff\n"
+        );
+        assert_eq!(
+            std::fs::metadata(&vault).unwrap().permissions().mode() & 0o777,
+            0o400
+        );
+
+        // A second removal on the 0400 vault succeeds because .bak is replaced atomically.
+        super::write(&vault, "[gt] Git\n", true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&backup).unwrap(),
+            "[gt] Git\ngit status\n"
+        );
+    }
+
+    #[test]
+    fn write_retries_temp_collision_without_deleting_existing_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let vault = temp.path().join("vault");
+        let colliding = super::temp_path(&vault, 0).unwrap();
+        std::fs::write(&colliding, "precious\n").unwrap();
+
+        super::write(&vault, "[gt] Git\n", false).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&vault).unwrap(), "[gt] Git\n");
+        assert_eq!(std::fs::read_to_string(&colliding).unwrap(), "precious\n");
+    }
+
+    #[test]
+    fn vt_add_and_rm_reject_shortcut_with_duplicate_headers() {
+        use epsh::error::ExitStatus;
+        use epsh::eval::Shell;
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("vault");
+        let original = "[gt] Git\ngit status\n[gt] Dup\ngit push --force\n";
+        std::fs::write(&path, original).unwrap();
+        let mut shell = Shell::builder()
+            .cwd(temp.path().to_path_buf())
+            .env_clear()
+            .build();
+        shell
+            .set_var("SHELLUX_VAULT", path.to_str().unwrap())
+            .unwrap();
+        let expected = format!(
+            "gt: duplicate vault headers in {}; fix the file first",
+            path.display()
+        );
+
+        for args in [
+            vec!["add", "gt", "git", "diff"],
+            vec!["rm", "gt"],
+            vec!["rm", "gt", "1"],
+        ] {
+            let owned = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            let err = super::run(&shell, &owned).unwrap_err();
+            assert_eq!(err.status, ExitStatus::FAILURE);
+            assert_eq!(err.message, expected);
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert!(!super::backup_path(&path).exists());
+    }
+
+    #[test]
+    fn quote_word_keeps_shell_identifier_prefix_assignments_working() {
+        use epsh::eval::Shell;
+        use std::sync::{Arc, Mutex};
+
+        let saved = command_text(&["FOO=hello world".into(), "show_foo".into()]);
+        assert_eq!(saved, "FOO='hello world' show_foo");
+        assert_eq!(
+            command_text(&["1FOO=a b".into(), "--opt=a b".into()]),
+            "'1FOO=a b' '--opt=a b'"
+        );
+
+        let stdout = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let mut shell = Shell::builder()
+            .env_clear()
+            .stdout_sink(stdout.clone())
+            .build();
+        shell.run_script(&format!("show_foo() {{ printf '%s' \"$FOO\"; }}; {saved}"));
+        let printed = String::from_utf8(stdout.lock().unwrap().clone()).unwrap();
+        assert_eq!(printed, "hello world");
+    }
+
+    #[test]
+    fn remove_command_drops_all_consecutive_description_lines() {
+        let text = "[gt] Git\n## stale\n## real\ngit status\ngit diff\n";
+        let vaults = parse(text).0;
+        let edited = remove_command(text, vaults.find("gt").unwrap(), 1);
+        assert_eq!(edited, "[gt] Git\ngit diff\n");
+        let parsed = parse(&edited).0;
+        let git = parsed.find("gt").unwrap();
+        assert_eq!(git.commands.len(), 1);
+        assert_eq!(git.commands[0].run, "git diff");
+        assert_eq!(git.commands[0].description, None);
+    }
+
+    #[test]
+    fn new_vault_rejects_leading_dash_shortcut() {
+        let err = new_vault("", &crate::vault::Vaults::default(), "-d", "Dash").unwrap_err();
+        assert!(
+            err.message.contains("invalid shortcut: -d"),
+            "{}",
+            err.message
+        );
     }
 }

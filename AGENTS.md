@@ -82,15 +82,18 @@ commands. The builtins are registered by the REPL only, so `-c`, scripts and pip
 input neither define nor expand aliases.
 Vaults group saved commands under a shortcut the user picks
 (`crates/shell/src/vault.rs`, `odd/tasks/vault.md`). The file is non-empty
-`$SHELLUX_VAULT`, else `$HOME/.shellux_vault`; lines are trimmed, `[SHORTCUT] NAME`
+`$SHELLUX_VAULT`, else `$HOME/.shellux_vault` (relative paths resolve against
+the shell's current working directory); lines are trimmed, `[SHORTCUT] NAME`
 starts a vault (NAME defaults to SHORTCUT; a `[` followed by a blank is a command,
 so `[ -f x ] && ...` can be saved), `## TEXT` describes the next command, other `#`
-lines are comments and every other line is a command. Shortcuts use letters,
-digits and `_ - . , @ % +`. Typing a shortcut as an unquoted command word and
-pressing Tab lists only that vault's commands in file order, described as
-`NAME` or `NAME: TEXT` (one command is inserted directly); the choice replaces the
-shortcut and is never run on its own. A prefix such as `g`, an argument position
-or a quoted word completes normally. The file is reloaded before a prompt when it
+lines are comments and every other line is a command. Shortcuts are non-empty,
+use letters, digits and `_ - . , @ % +`, and may not start with `-` (empty `[]`
+or leading `-` headers are reported as invalid shortcuts). Typing a shortcut as
+an unquoted command word and pressing Tab lists only that vault's commands in
+file order, described as `NAME` or `NAME: TEXT` (one command is inserted
+directly); the choice replaces the shortcut and is never run on its own. An empty
+vault, a prefix such as `g`, an argument or redirection target position, or a
+quoted word completes normally. The file is reloaded before a prompt when it
 changes; a missing default file is silent, while a missing explicit file, an
 unreadable file and bad lines (a command before any vault, a duplicate shortcut,
 an invalid shortcut, an unclosed `[`) print `shellux: vault FILE[:LINE]: MESSAGE`
@@ -103,11 +106,17 @@ order: `vt` or `vt list` prints `SHORTCUT  NAME (N commands)`, `vt show SHORTCUT
 numbers a vault's commands, `vt new SHORTCUT [NAME...]` appends a header, `vt add
 [-d TEXT] SHORTCUT COMMAND...` saves a command after the vault's last one (one
 argument is saved as typed, so quote pipes: `vt add gt 'git log | head'`; several
-arguments are joined with each word quoted as needed), and `vt rm SHORTCUT [N]`
-removes a vault or its command N with its `##` line, after copying the file to
-`FILE.bak`. Writes replace the file (a symlink's target) through a temporary file
-and keep its mode; a new file is created 0600. Errors print `vt: MESSAGE` (status 1,
-usage errors 2); `vt -h` prints the usage. Changes reach Tab at the next prompt.
+arguments are joined with each word quoted as needed, preserving `NAME=VALUE`
+prefix assignments), and `vt rm SHORTCUT [N]` removes a vault or its command N
+with all preceding `##` lines, after writing the old file to `FILE.bak` through a
+`0600` temporary file and rename (replacing any symlink at `FILE.bak` rather than
+following it, and keeping `.bak` writable even for `0400` vaults). `vt add` and
+`vt rm` refuse to edit a shortcut that has duplicate `[SHORTCUT]` headers in the
+file (`vt: SHORTCUT: duplicate vault headers in FILE; fix the file first`, status
+1). Writes follow symlinks up to 40 hops (creating a dangling link's target)
+through a unique `0600` temporary file and keep the target's mode (`0600` when
+new). Errors print `vt: MESSAGE` (status 1, usage errors 2); `vt -h` prints the
+usage. Changes reach Tab at the next prompt.
 Example:
 
 ```

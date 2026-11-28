@@ -176,16 +176,19 @@ fn complete(line: &str, pos: usize, context: &CompletionContext) -> Vec<Suggesti
             .collect();
     }
 
-    if command_position(&line[..start])
+    let (command_seen, redirection_target) = prefix_position(&line[..start]);
+    if !command_seen
+        && !redirection_target
         && let Some(vault) = vault_at(raw_prefix, &line[pos..], context)
+        && !vault.commands.is_empty()
     {
         return vault_completions(vault, start, pos);
     }
 
     let decoded_prefix = unescape_shell_word(raw_prefix);
-    if command_position(&line[..start]) && decoded_prefix.contains('/') {
+    if !command_seen && decoded_prefix.contains('/') {
         file_completions(&decoded_prefix, start, pos, context, true)
-    } else if command_position(&line[..start]) {
+    } else if !command_seen {
         command_completions(&decoded_prefix, start, pos, context)
     } else {
         file_completions(&decoded_prefix, start, pos, context, false)
@@ -322,7 +325,8 @@ fn file_completions(
     suggestions
 }
 
-pub(crate) fn command_position(prefix: &str) -> bool {
+/// Lex `prefix` and report `(command_seen, redirection_target)`.
+fn prefix_position(prefix: &str) -> (bool, bool) {
     let mut lexer = Lexer::new(prefix);
     let mut command_seen = false;
     let mut redirection_target = false;
@@ -361,7 +365,11 @@ pub(crate) fn command_position(prefix: &str) -> bool {
             }
         }
     }
-    !command_seen
+    (command_seen, redirection_target)
+}
+
+pub(crate) fn command_position(prefix: &str) -> bool {
+    !prefix_position(prefix).0
 }
 
 fn current_word_start(prefix: &str) -> usize {
@@ -751,5 +759,30 @@ mod tests {
         // A shortcut that is also a command name lists the vault on an exact match.
         assert_eq!(values(complete("echo", 4, &context)), vec!["printf shadow"]);
         assert_eq!(values(complete("ec", 2, &context)), vec!["echo"]);
+    }
+
+    #[test]
+    fn empty_vault_falls_back_to_command_completion() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut context = context(temp.path(), vec![]);
+        let (vaults, diagnostics) = crate::vault::parse("[echo] Empty\n[ec] EmptyPrefix\n");
+        assert!(diagnostics.is_empty());
+        context.vaults = Arc::new(vaults);
+
+        assert_eq!(values(complete("echo", 4, &context)), vec!["echo"]);
+        assert_eq!(values(complete("ec", 2, &context)), vec!["echo"]);
+    }
+
+    #[test]
+    fn redirection_target_does_not_trigger_vault_completion() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = vault_context(temp.path());
+
+        assert!(values(complete("> gt", 4, &context)).is_empty());
+        assert!(values(complete("echo x 2> gt", 12, &context)).is_empty());
+        assert_eq!(
+            values(complete(">out gt", 7, &context)),
+            vec!["git reset --soft HEAD~1", "git log --oneline -20"]
+        );
     }
 }

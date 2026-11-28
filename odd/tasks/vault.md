@@ -20,8 +20,11 @@ Branch: `feat/vault`. Delivery: single work unit (forecast ~400 authored lines).
 - [x] T2 — S5: `crates/shell/src/vault_cmd.rs`, line tracking in `vault.rs`, PTY test, docs. Route: inline. RED: PTY test exposed lost quoting when joining words (`printf vt-%s\n saved`); fixed by quoting each word. GREEN: shellux 106 unit + 8 cli + 121 repl, nulix suites pass, clippy clean. Commit: `feat(shellux): add vt builtin to manage saved vaults`.
 - [x] T3 — S6: VAULT group in `crates/terminal/src/help.rs`. Route: inline. Help tests pass (panel size unchanged). Commit: `feat(nulix): list vault shortcuts in the F1 help`.
 
+- [x] T4 — fixes for the 12 findings of AGY's independent review (dangling symlink writes, unsafe `.bak`, temp collisions, `[]`, duplicate headers, relative paths, empty vault, redirection target, `NAME=VALUE` quoting, stacked `##`, leading `-`, inode stamp). Route: delegated to AGY (user: use AGY to save tokens), parent verified. One unit test per fix; shellux 119 unit + 121 repl pass, clippy clean. Commit: `fix(shellux): harden vault file edits and completion edge cases`.
+
 ## Log
 
 - **L1** (2026-11-28, user): "si, hagamos esa funcionalidad, habre una rama por si acaso" (after agreeing to record the design in `odd/tasks/vault.md`).
 - **L2**: no TOML dependency (project parsers are hand-written); `vault` is a real command (HashiCorp Vault), so headers use `[SHORTCUT] NAME`.
 - **L3** (2026-11-28, user): "haz esa imṕlementacion, recuerda que en el modo amigable, tambien debe de salir esta opcion, ademas no olvides que tienes a un colaborador AGY desde este mismo espacion en HerdrCLI, con el nombre del panel llamado AGY". No AGY pane exists in this herdr workspace (wN); the only `agy` pane (wT:p2) sits in another workspace (`~/proyectos2/soporte`) next to another Claude session, so it was not messaged without confirmation.
+- **L4** (2026-11-28, user): "quiero que uses a Agy, para no consumir mucho el uso de tokens, ademas, haz la prueba de nuevo, no detectas a agy o no, ademas no quedo ningun bug, verdad". AGY found in pane wN:p6; its read-only review found 12 real bugs (2 high) that the green suites missed.

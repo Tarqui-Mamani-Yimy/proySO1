@@ -31,6 +31,10 @@ use epsh::eval::Shell;
 pub(crate) struct VaultCommand {
     pub(crate) run: String,
     pub(crate) description: Option<String>,
+    /// 1-based line of the command.
+    pub(crate) line: usize,
+    /// 1-based line of the `##` line right before it, if any.
+    pub(crate) description_line: Option<usize>,
 }
 
 /// A named group of saved commands reached through its shortcut.
@@ -41,6 +45,15 @@ pub(crate) struct Vault {
     /// 1-based line of the `[SHORTCUT] NAME` header.
     pub(crate) line: usize,
     pub(crate) commands: Vec<VaultCommand>,
+}
+
+impl Vault {
+    /// 1-based line of the last command, or of the header when it has none.
+    pub(crate) fn last_line(&self) -> usize {
+        self.commands
+            .last()
+            .map_or(self.line, |command| command.line)
+    }
 }
 
 /// Every vault of one file, in file order.
@@ -87,7 +100,10 @@ pub(crate) fn parse(text: &str) -> (Vaults, Vec<Diagnostic>) {
             continue;
         }
         if let Some(rest) = text.strip_prefix("##") {
-            description = Some(rest.trim().to_owned()).filter(|rest| !rest.is_empty());
+            description = Some((
+                Some(rest.trim().to_owned()).filter(|rest| !rest.is_empty()),
+                line,
+            ));
             continue;
         }
         if text.starts_with('#') {
@@ -123,9 +139,15 @@ pub(crate) fn parse(text: &str) -> (Vaults, Vec<Diagnostic>) {
         match state {
             ParseState::Open => {
                 let vault = vaults.vaults.last_mut().expect("an open vault exists");
+                let (description, description_line) = match description {
+                    Some((text, line)) => (text, Some(line)),
+                    None => (None, None),
+                };
                 vault.commands.push(VaultCommand {
                     run: text.to_owned(),
                     description,
+                    line,
+                    description_line,
                 });
             }
             ParseState::Skipping => {}
@@ -139,7 +161,7 @@ pub(crate) fn parse(text: &str) -> (Vaults, Vec<Diagnostic>) {
 }
 
 /// `[SHORTCUT] NAME`: `None` when the line is a command, `Err` for a bad header.
-fn vault_header(text: &str) -> Option<Result<(&str, &str), String>> {
+pub(crate) fn vault_header(text: &str) -> Option<Result<(&str, &str), String>> {
     let rest = text.strip_prefix('[')?;
     if rest.chars().next().is_none_or(char::is_whitespace) {
         return None;
@@ -159,7 +181,7 @@ fn vault_header(text: &str) -> Option<Result<(&str, &str), String>> {
 }
 
 /// Characters that keep a shortcut a plain, unquoted command word.
-fn is_shortcut_char(ch: char) -> bool {
+pub(crate) fn is_shortcut_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | ',' | '@' | '%' | '+')
 }
 
@@ -168,6 +190,12 @@ fn is_shortcut_char(ch: char) -> bool {
 pub(crate) struct VaultLocation {
     path: PathBuf,
     explicit: bool,
+}
+
+impl VaultLocation {
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.path
+    }
 }
 
 /// `$SHELLUX_VAULT` when non-empty, else `$HOME/.shellux_vault` when HOME is non-empty.
@@ -285,11 +313,15 @@ impl VaultFile {
 mod tests {
     use super::{Diagnostic, VaultCommand, VaultFile, VaultLocation, parse};
 
-    fn command(run: &str, description: Option<&str>) -> VaultCommand {
-        VaultCommand {
-            run: run.to_owned(),
-            description: description.map(str::to_owned),
-        }
+    fn command(run: &str, description: Option<&str>) -> (String, Option<String>) {
+        (run.to_owned(), description.map(str::to_owned))
+    }
+
+    fn commands(commands: &[VaultCommand]) -> Vec<(String, Option<String>)> {
+        commands
+            .iter()
+            .map(|command| (command.run.clone(), command.description.clone()))
+            .collect()
     }
 
     #[test]
@@ -311,7 +343,7 @@ mod tests {
         assert_eq!(git.name, "Git");
         assert_eq!(git.line, 2);
         assert_eq!(
-            git.commands,
+            commands(&git.commands),
             vec![
                 command("git reset --soft HEAD~1", Some("undo the last commit")),
                 command("git log --oneline -20", None),
@@ -320,7 +352,7 @@ mod tests {
         let servers = vaults.find("srv").unwrap();
         assert_eq!(servers.name, "Administracion de Servidores");
         assert_eq!(
-            servers.commands,
+            commands(&servers.commands),
             vec![command(
                 "[ -f /etc/os-release ] && cat /etc/os-release",
                 None
@@ -366,11 +398,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            vaults.find("gt").unwrap().commands,
+            commands(&vaults.find("gt").unwrap().commands),
             vec![command("git status", None)]
         );
         assert_eq!(
-            vaults.find("ok").unwrap().commands,
+            commands(&vaults.find("ok").unwrap().commands),
             vec![command("true", None)]
         );
         assert_eq!(vaults.iter().count(), 2);

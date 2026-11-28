@@ -97,6 +97,17 @@ an invalid shortcut, an unclosed `[`) print `shellux: vault FILE[:LINE]: MESSAGE
 once per change, skipping that line or vault. A shortcut that is also a command
 name is reported (`shortcut gt is also a command; Tab after it lists the vault`)
 and still lists the vault on an exact match. Only the interactive REPL reads it.
+The `vt` builtin (`crates/shell/src/vault_cmd.rs`, REPL only; not `vault`, which is
+HashiCorp Vault's command) edits that file line by line, keeping comments and
+order: `vt` or `vt list` prints `SHORTCUT  NAME (N commands)`, `vt show SHORTCUT`
+numbers a vault's commands, `vt new SHORTCUT [NAME...]` appends a header, `vt add
+[-d TEXT] SHORTCUT COMMAND...` saves a command after the vault's last one (one
+argument is saved as typed, so quote pipes: `vt add gt 'git log | head'`; several
+arguments are joined with each word quoted as needed), and `vt rm SHORTCUT [N]`
+removes a vault or its command N with its `##` line, after copying the file to
+`FILE.bak`. Writes replace the file (a symlink's target) through a temporary file
+and keep its mode; a new file is created 0600. Errors print `vt: MESSAGE` (status 1,
+usage errors 2); `vt -h` prints the usage. Changes reach Tab at the next prompt.
 Example:
 
 ```
@@ -138,6 +149,7 @@ crates/shell/
   src/jobs.rs     Job table, job specs and the `jobs`, `fg` and `bg` builtins
   src/aliases.rs  Alias table, `alias`/`unalias` builtins and REPL-line alias expansion
   src/vault.rs    Saved-command vaults (`SHELLUX_VAULT`), listed by Tab on their shortcut
+  src/vault_cmd.rs `vt` builtin: list, create, fill and remove vaults in the vault file
   src/completion.rs Tab completion of commands, paths and variables
   src/highlighter.rs Syntax highlighting from the epsh lexer (SHELLUX_HIGHLIGHT=0 disables it)
   src/history_hint.rs Ghost-text hints from history
@@ -261,8 +273,9 @@ F1 (without modifiers) opens a help overlay (`crates/terminal/src/help.rs`): a
 `#08090C` scrim at 62% over the whole window and a centred rounded panel (fill
 `#1B1E26`, 1 px `#3A4150` border) titled `Atajos de nulix` with `Esc cerrar`,
 listing the real bindings in two columns: PANELES, TABS and COPIAR on the left,
-BLOQUES and SESIÓN (`nulixctl list`, `nulixctl wait`, `nulix --session NAME` in
-`#69A5DC`) on the right, with the macOS `Cmd` variants on macOS. While it is
+BLOQUES, SESIÓN (`nulixctl list`, `nulixctl wait`, `nulix --session NAME`) and
+VAULT (`ATAJO + Tab`, `vt list`, `vt new ATAJO NOMBRE`, `vt add ATAJO CMD`), both in
+`#69A5DC`, on the right, with the macOS `Cmd` variants on macOS. While it is
 open, F1 or Esc closes it, a mouse click closes it, and every other key is
 swallowed (never sent to the PTY); pane grid sizes do not change. On a window
 smaller than the panel, it shrinks to the window less 16 px a side and its text

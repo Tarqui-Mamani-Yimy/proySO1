@@ -175,6 +175,8 @@ fn read_lines(shell: &mut Shell) -> io::Result<i32> {
         .map_err(|error| io::Error::other(format!("shellux: sysinfo builtin: {error}")))?;
     let aliases = crate::aliases::register(shell)
         .map_err(|error| io::Error::other(format!("shellux: alias builtins: {error}")))?;
+    crate::vault_cmd::register(shell)
+        .map_err(|error| io::Error::other(format!("shellux: vt builtin: {error}")))?;
     shell.suppress_repl_stopped_diagnostic(true);
     let terminal = match crate::terminal::Terminal::acquire() {
         Ok(terminal) => Some(terminal),

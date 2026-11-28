@@ -2489,6 +2489,85 @@ fn tab_on_a_vault_shortcut_lists_commands_and_bad_lines_are_reported() {
 }
 
 #[test]
+fn vt_builtin_creates_fills_lists_and_removes_vaults() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _pty_test_guard = serialize_pty_test();
+    let (mut session, dir) = session();
+    let vault = dir.path().join(".shellux_vault");
+
+    session.exp_string("$ ").unwrap();
+    submit(&mut session, "vt new gt Git");
+    session
+        .exp_string("created vault gt; save commands with vt add gt COMMAND\r\n")
+        .unwrap();
+    session.exp_string("$ ").unwrap();
+    // Several words are re-quoted; one quoted argument is saved as typed.
+    submit(
+        &mut session,
+        "vt add -d 'say hi' gt printf 'vt-%s\\n' saved",
+    );
+    session
+        .exp_string("saved in gt: printf 'vt-%s\\n' saved\r\n")
+        .unwrap();
+    session.exp_string("$ ").unwrap();
+    submit(&mut session, "vt add gt 'echo one | tr a-z A-Z'");
+    session
+        .exp_string("saved in gt: echo one | tr a-z A-Z\r\n")
+        .unwrap();
+    session.exp_string("$ ").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&vault).unwrap(),
+        "[gt] Git\n## say hi\nprintf 'vt-%s\\n' saved\necho one | tr a-z A-Z\n"
+    );
+    // Saved commands may hold secrets: a new vault file is private.
+    assert_eq!(
+        std::fs::metadata(&vault).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    submit(&mut session, "vt");
+    session.exp_string("gt  Git (2 commands)\r\n").unwrap();
+    session.exp_string("$ ").unwrap();
+    submit(&mut session, "vt rm gt 3; echo status=$?");
+    session
+        .exp_string("vt: gt: no command 3 (see vt show gt)\r\nstatus=1\r\n")
+        .unwrap();
+    session.exp_string("$ ").unwrap();
+    submit(&mut session, "vt rm gt 2");
+    session
+        .exp_string("removed from gt: echo one | tr a-z A-Z; backup: ")
+        .unwrap();
+    session.exp_string("$ ").unwrap();
+    // The completer already sees the vault written by `vt`; one command is inserted.
+    session.send("gt").unwrap();
+    session.send("\t").unwrap();
+    submit(&mut session, "");
+    assert_no_output(&session.exp_string("vt-saved\r\n").unwrap());
+    session.exp_string("$ ").unwrap();
+    submit(&mut session, "vt rm gt");
+    session
+        .exp_string(&format!(
+            "removed vault gt (Git, 1 command); backup: {}.bak\r\n",
+            vault.display()
+        ))
+        .unwrap();
+    session.exp_string("$ ").unwrap();
+    assert_eq!(std::fs::read_to_string(&vault).unwrap(), "");
+    assert!(
+        std::fs::read_to_string(dir.path().join(".shellux_vault.bak"))
+            .unwrap()
+            .starts_with("[gt] Git\n")
+    );
+    submit(&mut session, "vt show gt; echo status=$?");
+    session
+        .exp_string("vt: gt: no such vault (create it with vt new gt NAME)\r\nstatus=1\r\n")
+        .unwrap();
+    session.exp_string("$ ").unwrap();
+    submit(&mut session, "exit");
+    exited(&mut session, 0);
+}
+
+#[test]
 fn tab_lists_multiple_file_matches() {
     let _pty_test_guard = serialize_pty_test();
     let (mut session, dir) = session_with_term(&[], None, "xterm-256color");

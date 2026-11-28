@@ -10,6 +10,7 @@ mod repl;
 mod sysinfo;
 mod terminal;
 mod vault;
+mod vault_cmd;
 
 fn main() {
     epsh::cli::run(Some(repl::run));

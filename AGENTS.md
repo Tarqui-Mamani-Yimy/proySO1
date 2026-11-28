@@ -92,7 +92,8 @@ or leading `-` headers are reported as invalid shortcuts). Typing a shortcut as
 an unquoted command word and pressing Tab lists only that vault's commands in
 file order, described as `NAME` or `NAME: TEXT` (one command is inserted
 directly); the choice replaces the shortcut and is never run on its own. An empty
-vault, a prefix such as `g`, an argument or redirection target position, or a
+vault, a prefix such as `g`, an argument or redirection target position
+(redirection targets complete files, not commands or vaults), or a
 quoted word completes normally. The file is reloaded before a prompt when it
 changes; a missing default file is silent, while a missing explicit file, an
 unreadable file and bad lines (a command before any vault, a duplicate shortcut,
@@ -157,6 +158,7 @@ crates/shell/
   src/terminal.rs Interactive-only process group, signal policy and tty modes
   src/jobs.rs     Job table, job specs and the `jobs`, `fg` and `bg` builtins
   src/aliases.rs  Alias table, `alias`/`unalias` builtins and REPL-line alias expansion
+  src/command_word.rs Shared command-name-position scanner for aliases, completion and highlighting
   src/vault.rs    Saved-command vaults (`SHELLUX_VAULT`), listed by Tab on their shortcut
   src/vault_cmd.rs `vt` builtin: list, create, fill and remove vaults in the vault file
   src/completion.rs Tab completion of commands, paths and variables

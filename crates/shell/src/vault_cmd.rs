@@ -427,7 +427,7 @@ const MAX_TEMP_ATTEMPTS: u64 = 1024;
 /// path; non-symlink paths are returned as is.
 fn resolve_target(path: &Path) -> io::Result<PathBuf> {
     let mut current = path.to_path_buf();
-    for _ in 0..MAX_SYMLINK_HOPS {
+    for hops in 0..=MAX_SYMLINK_HOPS {
         let metadata = match fs::symlink_metadata(&current) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(current),
@@ -435,6 +435,9 @@ fn resolve_target(path: &Path) -> io::Result<PathBuf> {
         };
         if !metadata.file_type().is_symlink() {
             return Ok(current);
+        }
+        if hops == MAX_SYMLINK_HOPS {
+            return Err(io::Error::from_raw_os_error(libc::ELOOP));
         }
         let link = fs::read_link(&current)?;
         current = if link.is_absolute() {
@@ -446,7 +449,7 @@ fn resolve_target(path: &Path) -> io::Result<PathBuf> {
                 .map_or(link.clone(), |parent| parent.join(&link))
         };
     }
-    Err(io::Error::from_raw_os_error(libc::ELOOP))
+    unreachable!("loop returns at hops == MAX_SYMLINK_HOPS")
 }
 
 fn temp_path(dest: &Path, counter: u64) -> io::Result<PathBuf> {
@@ -839,5 +842,22 @@ mod tests {
             "{}",
             err.message
         );
+    }
+
+    #[test]
+    fn resolve_target_allows_40_symlink_hops_and_rejects_41() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        for i in 0..41 {
+            symlink(format!("l{}", i + 1), temp.path().join(format!("l{i}"))).unwrap();
+        }
+        // l1 -> ... -> l40 -> l41 is 40 hops; l41 does not exist yet so it resolves.
+        let forty = super::resolve_target(&temp.path().join("l1")).unwrap();
+        assert_eq!(forty.file_name().unwrap(), "l41");
+
+        // l0 -> ... -> l40 -> l41 is 41 hops; rejected with ELOOP.
+        let err = super::resolve_target(&temp.path().join("l0")).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
     }
 }

@@ -15,10 +15,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use epsh::ast::WordPart;
 use epsh::error::ExitStatus;
 use epsh::eval::Shell;
-use epsh::lexer::{Lexer, PendingHereDoc, Token, parts_have_quoting, parts_to_text};
 use epsh::shell_bytes::ShellBytes;
 
 /// Alias table shared by the builtins, the REPL, completion and highlighting.
@@ -54,7 +52,6 @@ impl Aliases {
     /// would be in command-name position. `active` holds the aliases being
     /// expanded, which are not expanded again (recursion guard).
     fn expand_text(&self, text: &str, active: &mut Vec<String>) -> (String, bool) {
-        let chars = text.chars().collect::<Vec<_>>();
         let byte_offsets = text
             .char_indices()
             .map(|(offset, _)| offset)
@@ -62,194 +59,21 @@ impl Aliases {
             .collect::<Vec<_>>();
         let mut output = String::with_capacity(text.len());
         let mut copied = 0;
-        let mut lexer = Lexer::new(text);
-        let mut state = CommandPosition::default();
-        loop {
-            lexer.recognize_reserved = state.recognizes_reserved_words();
-            let Ok((token, span)) = lexer.next_token() else {
-                // Leave the rest for epsh to diagnose.
-                break;
-            };
-            let start = span.offset.min(chars.len());
-            let end = lexer.span().offset.min(chars.len());
-            match token {
-                Token::Eof => break,
-                Token::Newline => {
-                    // Here-document bodies follow the newline; skip them whole.
-                    let mut failed = false;
-                    for heredoc in std::mem::take(&mut state.pending_heredocs) {
-                        if lexer.read_heredoc_body(&heredoc).is_err() {
-                            failed = true;
-                            break;
-                        }
-                    }
-                    if failed {
-                        break;
-                    }
-                    state.separator(true);
-                }
-                Token::Word(parts, had_quoting) => {
-                    let io_number = !had_quoting
-                        && literal(&parts)
-                            .is_some_and(|text| text.bytes().all(|byte| byte.is_ascii_digit()))
-                        && matches!(chars.get(end), Some('<' | '>'));
-                    if io_number {
-                        continue;
-                    }
-                    if let Some(strip_tabs) = state.heredoc_delimiter.take() {
-                        state.pending_heredocs.push(PendingHereDoc {
-                            delimiter: parts_to_text(&parts).into(),
-                            strip_tabs,
-                            quoted: had_quoting || parts_have_quoting(&parts),
-                        });
-                        continue;
-                    }
-                    if std::mem::take(&mut state.redirection_target) {
-                        continue;
-                    }
-                    let word = if had_quoting { None } else { literal(&parts) };
-                    if state.case_patterns {
-                        if word.as_deref() == Some("esac") {
-                            state.case_patterns = false;
-                            state.expect_command = false;
-                        }
-                        continue;
-                    }
-                    if std::mem::take(&mut state.case_header) {
-                        if word.as_deref() == Some("in") {
-                            state.case_patterns = true;
-                            continue;
-                        }
-                        state.case_header = true;
-                    }
-                    state.after_lparen = false;
-                    if !state.expect_command {
-                        continue;
-                    }
-                    state.expect_command = false;
-                    let Some(name) = word else { continue };
-                    if active.contains(&name) {
-                        continue;
-                    }
-                    let Some(value) = self.map.get(&name) else {
-                        continue;
-                    };
-                    active.push(name);
-                    let (replacement, next_is_command) = self.expand_text(value, active);
-                    active.pop();
-                    output.push_str(&text[byte_offsets[copied]..byte_offsets[start]]);
-                    output.push_str(&replacement);
-                    copied = end;
-                    state.expect_command = next_is_command || value.ends_with([' ', '\t']);
-                }
-                Token::Assignment { name, value } => {
-                    if let Some(strip_tabs) = state.heredoc_delimiter.take() {
-                        state.pending_heredocs.push(PendingHereDoc {
-                            delimiter: format!("{name}={}", parts_to_text(&value)).into(),
-                            strip_tabs,
-                            quoted: parts_have_quoting(&value),
-                        });
-                    } else {
-                        // A prefix assignment keeps the command-name position.
-                        state.redirection_target = false;
-                    }
-                }
-                token if state.case_patterns => {
-                    if token == Token::RParen {
-                        state.case_patterns = false;
-                        state.expect_command = true;
-                    }
-                }
-                Token::Semi | Token::Amp | Token::Pipe | Token::And | Token::Or => {
-                    state.separator(true);
-                }
-                Token::LParen => {
-                    state.separator(true);
-                    state.after_lparen = true;
-                }
-                Token::RParen => {
-                    // `name()` is a function definition: its body follows.
-                    let function_definition = state.after_lparen;
-                    state.separator(function_definition);
-                }
-                Token::SemiSemi => {
-                    state.separator(false);
-                    state.case_patterns = true;
-                }
-                Token::DLess | Token::DLessDash => {
-                    state.heredoc_delimiter = Some(token == Token::DLessDash);
-                }
-                token if token.is_redir() => state.redirection_target = true,
-                Token::If
-                | Token::Then
-                | Token::Else
-                | Token::Elif
-                | Token::Do
-                | Token::While
-                | Token::Until
-                | Token::Bang
-                | Token::Lbrace => state.separator(true),
-                Token::Case => {
-                    state.separator(false);
-                    state.case_header = true;
-                }
-                _ => state.separator(false),
+        let state = crate::command_word::scan(text, |word| {
+            if active.contains(&word.name) {
+                return None;
             }
-        }
+            let value = self.map.get(&word.name)?;
+            active.push(word.name);
+            let (replacement, next_is_command) = self.expand_text(value, active);
+            active.pop();
+            output.push_str(&text[byte_offsets[copied]..byte_offsets[word.start]]);
+            output.push_str(&replacement);
+            copied = word.end;
+            Some(next_is_command || value.ends_with([' ', '\t']))
+        });
         output.push_str(&text[byte_offsets[copied]..]);
-        (output, state.expect_command)
-    }
-}
-
-/// Scanner state for finding command-name positions in one input text.
-struct CommandPosition {
-    expect_command: bool,
-    redirection_target: bool,
-    /// `Some(strip_tabs)` after `<<`/`<<-`, until the delimiter word.
-    heredoc_delimiter: Option<bool>,
-    pending_heredocs: Vec<PendingHereDoc>,
-    /// After `case`, until the word `in`.
-    case_header: bool,
-    /// Between `in`/`;;` and the `)` that ends a case pattern list.
-    case_patterns: bool,
-    after_lparen: bool,
-}
-
-impl Default for CommandPosition {
-    /// Every input text starts in command-name position.
-    fn default() -> Self {
-        Self {
-            expect_command: true,
-            redirection_target: false,
-            heredoc_delimiter: None,
-            pending_heredocs: Vec::new(),
-            case_header: false,
-            case_patterns: false,
-            after_lparen: false,
-        }
-    }
-}
-
-impl CommandPosition {
-    fn recognizes_reserved_words(&self) -> bool {
-        self.expect_command
-            && !self.redirection_target
-            && self.heredoc_delimiter.is_none()
-            && !self.case_patterns
-    }
-
-    fn separator(&mut self, expect_command: bool) {
-        self.expect_command = expect_command;
-        self.redirection_target = false;
-        self.after_lparen = false;
-    }
-}
-
-/// The text of a word made of one unquoted literal part.
-fn literal(parts: &[WordPart]) -> Option<String> {
-    match parts {
-        [WordPart::Literal(text)] => Some(text.to_shell_string()),
-        _ => None,
+        (output, state.expect_command())
     }
 }
 

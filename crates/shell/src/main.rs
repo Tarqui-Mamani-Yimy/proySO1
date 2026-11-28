@@ -1,4 +1,5 @@
 mod aliases;
+mod command_word;
 mod completion;
 mod highlighter;
 mod history_hint;

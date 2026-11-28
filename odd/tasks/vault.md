@@ -21,6 +21,7 @@ Branch: `feat/vault`. Delivery: single work unit (forecast ~400 authored lines).
 - [x] T3 — S6: VAULT group in `crates/terminal/src/help.rs`. Route: inline. Help tests pass (panel size unchanged). Commit: `feat(nulix): list vault shortcuts in the F1 help`.
 
 - [x] T4 — fixes for the 12 findings of AGY's independent review (dangling symlink writes, unsafe `.bak`, temp collisions, `[]`, duplicate headers, relative paths, empty vault, redirection target, `NAME=VALUE` quoting, stacked `##`, leading `-`, inode stamp). Route: delegated to AGY (user: use AGY to save tokens), parent verified. One unit test per fix; shellux 119 unit + 121 repl pass, clippy clean. Commit: `fix(shellux): harden vault file edits and completion edge cases`.
+- [x] T5 — fixes for AGY's second review: one command-position state machine (`crates/shell/src/command_word.rs`) shared by alias expansion and completion (fd-number redirections, `=` targets, `( { !`, redirection targets complete files), 40-hop symlink limit. Route: delegated to AGY, parent verified; alias tests unchanged; differential of 8 pre-existing completions identical. shellux 123 unit + alias/vault/tab PTY pass, clippy clean. Commit: `refactor(shellux): share command-word position between aliases and completion`.
 
 ## Log
 
@@ -28,3 +29,4 @@ Branch: `feat/vault`. Delivery: single work unit (forecast ~400 authored lines).
 - **L2**: no TOML dependency (project parsers are hand-written); `vault` is a real command (HashiCorp Vault), so headers use `[SHORTCUT] NAME`.
 - **L3** (2026-11-28, user): "haz esa imṕlementacion, recuerda que en el modo amigable, tambien debe de salir esta opcion, ademas no olvides que tienes a un colaborador AGY desde este mismo espacion en HerdrCLI, con el nombre del panel llamado AGY". No AGY pane exists in this herdr workspace (wN); the only `agy` pane (wT:p2) sits in another workspace (`~/proyectos2/soporte`) next to another Claude session, so it was not messaged without confirmation.
 - **L4** (2026-11-28, user): "quiero que uses a Agy, para no consumir mucho el uso de tokens, ademas, haz la prueba de nuevo, no detectas a agy o no, ademas no quedo ningun bug, verdad". AGY found in pane wN:p6; its read-only review found 12 real bugs (2 high) that the green suites missed.
+- **L5** (2026-11-28, user): "si" to delegating the unification to AGY. Second review found 5 issues (4 in the pre-existing completion command-position logic, including `> gt` completing commands instead of files).

@@ -7,10 +7,10 @@ use std::sync::{Arc, RwLock};
 use std::sync::Mutex;
 
 use crate::aliases::{Aliases, SharedAliases, lock};
+pub(crate) use crate::command_word::command_position;
 use crate::vault::{Vault, VaultFile, Vaults};
 use epsh::builtins::BUILTIN_NAMES;
 use epsh::eval::Shell;
-use epsh::lexer::{Lexer, Token};
 use reedline::{Completer, CompletionResult, Span, Suggestion};
 
 #[derive(Clone, Debug, Default)]
@@ -176,9 +176,8 @@ fn complete(line: &str, pos: usize, context: &CompletionContext) -> Vec<Suggesti
             .collect();
     }
 
-    let (command_seen, redirection_target) = prefix_position(&line[..start]);
-    if !command_seen
-        && !redirection_target
+    let in_command_position = command_position(&line[..start]);
+    if in_command_position
         && let Some(vault) = vault_at(raw_prefix, &line[pos..], context)
         && !vault.commands.is_empty()
     {
@@ -186,9 +185,9 @@ fn complete(line: &str, pos: usize, context: &CompletionContext) -> Vec<Suggesti
     }
 
     let decoded_prefix = unescape_shell_word(raw_prefix);
-    if !command_seen && decoded_prefix.contains('/') {
+    if in_command_position && decoded_prefix.contains('/') {
         file_completions(&decoded_prefix, start, pos, context, true)
-    } else if !command_seen {
+    } else if in_command_position {
         command_completions(&decoded_prefix, start, pos, context)
     } else {
         file_completions(&decoded_prefix, start, pos, context, false)
@@ -323,53 +322,6 @@ fn file_completions(
     }
     suggestions.sort_by(|left, right| left.value.cmp(&right.value));
     suggestions
-}
-
-/// Lex `prefix` and report `(command_seen, redirection_target)`.
-fn prefix_position(prefix: &str) -> (bool, bool) {
-    let mut lexer = Lexer::new(prefix);
-    let mut command_seen = false;
-    let mut redirection_target = false;
-    while let Ok((token, _)) = lexer.next_token() {
-        match token {
-            Token::Eof => break,
-            Token::Pipe | Token::And | Token::Or | Token::Semi | Token::Amp | Token::Newline => {
-                command_seen = false;
-                redirection_target = false;
-            }
-            Token::Less
-            | Token::Great
-            | Token::DGreat
-            | Token::DLess
-            | Token::DLessDash
-            | Token::LessAnd
-            | Token::GreatAnd
-            | Token::LessGreat
-            | Token::Clobber => redirection_target = true,
-            Token::Assignment { .. } => {}
-            Token::Word(_, _) if redirection_target => redirection_target = false,
-            Token::If
-            | Token::Then
-            | Token::Do
-            | Token::Else
-            | Token::Elif
-            | Token::While
-            | Token::Until
-            | Token::RParen => {
-                command_seen = false;
-                redirection_target = false;
-            }
-            _ => {
-                command_seen = true;
-                redirection_target = false;
-            }
-        }
-    }
-    (command_seen, redirection_target)
-}
-
-pub(crate) fn command_position(prefix: &str) -> bool {
-    !prefix_position(prefix).0
 }
 
 fn current_word_start(prefix: &str) -> usize {
@@ -784,5 +736,55 @@ mod tests {
             values(complete(">out gt", 7, &context)),
             vec!["git reset --soft HEAD~1", "git log --oneline -20"]
         );
+    }
+
+    #[test]
+    fn vault_shortcut_lists_after_redirections_and_command_prefixes() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = vault_context(temp.path());
+
+        for line in [
+            "2>&1 gt",
+            "2>err gt",
+            "> a=b gt",
+            ">| a=b gt",
+            "(gt",
+            "{ gt",
+            "! gt",
+            "if gt",
+            "true; gt",
+        ] {
+            assert_eq!(
+                values(complete(line, line.len(), &context)),
+                vec!["git reset --soft HEAD~1", "git log --oneline -20"],
+                "line={line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn vault_shortcut_does_not_list_after_subshell_arg_or_redirection_operator() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = vault_context(temp.path());
+
+        for line in ["(true) gt", "echo gt", "> gt", ">| gt"] {
+            assert!(
+                values(complete(line, line.len(), &context)).is_empty(),
+                "line={line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn redirection_target_completes_files_not_commands() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("gt.log"), "").unwrap();
+        fs::write(temp.path().join("ec.out"), "").unwrap();
+        fs::write(temp.path().join("log.txt"), "").unwrap();
+        let context = vault_context(temp.path());
+
+        assert_eq!(values(complete("> gt", 4, &context)), vec!["gt.log"]);
+        assert_eq!(values(complete(">| ec", 5, &context)), vec!["ec.out"]);
+        assert_eq!(values(complete("2> lo", 5, &context)), vec!["log.txt"]);
     }
 }

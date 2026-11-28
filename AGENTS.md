@@ -267,10 +267,13 @@ process name (`claude`, `agy`, `codex`, `gemini`, `opencode`) among the
 processes of that pane's session, each with a coloured badge (nulix's own marks
 `✳ ▲ ◎ ✦ ◇`, not vendor logos) and its space; clicking one focuses its tab and
 pane; with none it reads `ninguno abierto`. VAULTS lists shellux's vaults
-(`shortcut name` then each command, parsed by the shared `crates/vault` crate
-from `$SHELLUX_VAULT` or `$HOME/.shellux_vault` as seen by nulix), and clicking a
-command types it into the focused pane without running it; with none it reads
-`sin vaults · vt new`. Rows that do not fit are left out. `« ocultar` at the
+(parsed by the shared `crates/vault` crate from `$SHELLUX_VAULT` or
+`$HOME/.shellux_vault` as seen by nulix) as foldable rows `▸ SHORTCUT NAME` with
+the command count right-aligned; every vault starts closed, clicking its row
+opens it (`▾`, its commands listed below) or closes it, and clicking a command
+types it into the focused pane without running it. Clicking the `▾ VAULTS`
+header folds the whole section to `▸ VAULTS  N` (N vaults). Open state lasts
+for the window's life. With no vaults it reads `sin vaults · vt new`. Rows that do not fit are left out. `« ocultar` at the
 bottom or Ctrl+Shift+B (Cmd+Shift+B on macOS) hides and shows it, laying the
 panes out again; it is also left out when it would take more than a third of the
 window. Agents, branches and vaults are probed every 2 seconds while it is shown

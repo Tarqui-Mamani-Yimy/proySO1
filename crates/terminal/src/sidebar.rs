@@ -9,7 +9,7 @@
 //! per frame.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
 };
 
@@ -132,6 +132,10 @@ pub enum SidebarHit {
     },
     /// Types the saved command into the focused pane without running it.
     Command(String),
+    /// Folds or unfolds the whole VAULTS section.
+    ToggleVaults,
+    /// Opens or closes one vault (by shortcut) to show its commands.
+    ToggleVault(String),
     Hide,
 }
 
@@ -140,6 +144,10 @@ pub struct Sidebar<'a> {
     pub spaces: &'a [Space],
     pub agents: &'a [Agent],
     pub vaults: &'a [VaultGroup],
+    /// The VAULTS section is unfolded.
+    pub vaults_open: bool,
+    /// Shortcuts of the vaults whose commands are shown; the rest are closed.
+    pub open_vaults: &'a BTreeSet<String>,
     /// Sidebar width in pixels (see [`sidebar_width`]).
     pub width: u32,
     pub height: u32,
@@ -194,7 +202,11 @@ impl Painter<'_> {
         if self.cw <= 0.0 {
             return 0;
         }
-        ((self.width - PAD_X - left) / self.cw).max(0.0).floor() as usize
+        // The small slack keeps fractional cell widths from losing a column
+        // to rounding (a 1-column count at the right edge measures 0.99).
+        ((self.width - PAD_X - left) / self.cw + 0.01)
+            .max(0.0)
+            .floor() as usize
     }
 
     fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, color: [u8; 3]) {
@@ -324,8 +336,25 @@ impl Painter<'_> {
         }
     }
 
+    /// `▾ VAULTS` / `▸ VAULTS  N`, then one foldable row per vault
+    /// (`▸ gt Git  3`); only opened vaults list their commands.
     fn vaults(&mut self) {
-        if !self.header("VAULTS") {
+        let Some(top) = self.next_row() else { return };
+        let open = self.view.vaults_open;
+        let end = self.text(
+            PAD_X,
+            top,
+            if open { "▾ VAULTS" } else { "▸ VAULTS" },
+            MUTED,
+        );
+        if !open && !self.view.vaults.is_empty() {
+            let count = self.view.vaults.len().to_string();
+            self.text(end + 2.0 * self.cw, top, &count, BORDER);
+        }
+        self.out
+            .hits
+            .push((top, top + self.row, SidebarHit::ToggleVaults));
+        if !open {
             return;
         }
         if self.view.vaults.is_empty() {
@@ -334,11 +363,32 @@ impl Painter<'_> {
             }
             return;
         }
-        let indent = PAD_X + 2.0 * self.cw;
+        let indent = PAD_X + 4.0 * self.cw;
         for vault in self.view.vaults {
             let Some(top) = self.next_row() else { return };
-            let end = self.text(PAD_X, top, &vault.shortcut, ACCENT);
-            self.text(end + self.cw, top, &vault.name, TEXT);
+            let expanded = self.view.open_vaults.contains(&vault.shortcut);
+            if expanded {
+                self.rect(0.0, top, self.width, top + self.row, SURFACE);
+            }
+            self.text(PAD_X, top, if expanded { "▾" } else { "▸" }, MUTED);
+            let end = self.text(PAD_X + 2.0 * self.cw, top, &vault.shortcut, ACCENT);
+            // The name is cut with `…` so the right-aligned count always fits.
+            let count = vault.commands.len().to_string();
+            let count_left = self.width - PAD_X - count.len() as f32 * self.cw;
+            let name_left = end + self.cw;
+            let room = ((count_left - self.cw - name_left) / self.cw + 0.01).floor();
+            if room >= 1.0 {
+                self.text(name_left, top, &fit(&vault.name, room as usize), TEXT);
+                self.text(count_left, top, &count, MUTED);
+            }
+            self.out.hits.push((
+                top,
+                top + self.row,
+                SidebarHit::ToggleVault(vault.shortcut.clone()),
+            ));
+            if !expanded {
+                continue;
+            }
             for command in &vault.commands {
                 let Some(top) = self.next_row() else { return };
                 self.text(indent, top, command, MUTED);
@@ -485,11 +535,15 @@ fn branch_from_head(head: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    static NONE_OPEN: BTreeSet<String> = BTreeSet::new();
+
     fn view<'a>(spaces: &'a [Space], agents: &'a [Agent], vaults: &'a [VaultGroup]) -> Sidebar<'a> {
         Sidebar {
             spaces,
             agents,
             vaults,
+            vaults_open: true,
+            open_vaults: &NONE_OPEN,
             width: 300,
             height: 800,
             cell_width: 10.0,
@@ -636,11 +690,15 @@ mod tests {
                 "git log --oneline --graph --decorate --all -50".into(),
             ],
         }];
-        let out = layout(&view(&[], &[], &vaults));
+        let open = BTreeSet::from(["gt".to_owned()]);
+        let out = layout(&Sidebar {
+            open_vaults: &open,
+            ..view(&[], &[], &vaults)
+        });
         let t = texts(&out);
         assert!(t.contains(&"gt") && t.contains(&"Git") && t.contains(&"git status -sb"));
-        // 300 px less 12 px padding each side and a 2-cell indent: 25 columns.
-        assert!(t.contains(&"git log --oneline --grap…"));
+        // 300 px less 12 px padding each side and a 4-cell indent: 23 columns.
+        assert!(t.contains(&"git log --oneline --gr…"));
         let row = out
             .texts
             .iter()
@@ -661,7 +719,11 @@ mod tests {
             name: "Git".into(),
             commands: (0..100).map(|i| format!("cmd {i}")).collect(),
         }];
-        let out = layout(&view(&[], &[], &vaults));
+        let open = BTreeSet::from(["gt".to_owned()]);
+        let out = layout(&Sidebar {
+            open_vaults: &open,
+            ..view(&[], &[], &vaults)
+        });
         let hide_top = 800.0 - 8.0 - 30.0;
         assert_eq!(hit(&out, hide_top + 1.0), Some(SidebarHit::Hide));
         for (y0, y1, hit) in &out.hits {
@@ -680,5 +742,78 @@ mod tests {
             .texts
             .is_empty()
         );
+    }
+
+    #[test]
+    fn vaults_start_closed_and_open_one_at_a_time() {
+        let vaults = [
+            VaultGroup {
+                shortcut: "gt".into(),
+                name: "Git".into(),
+                commands: vec!["git status".into(), "git log".into()],
+            },
+            VaultGroup {
+                shortcut: "dk".into(),
+                name: "Docker".into(),
+                commands: vec!["docker ps".into()],
+            },
+        ];
+        let closed = layout(&view(&[], &[], &vaults));
+        let t = texts(&closed);
+        assert!(t.contains(&"▾ VAULTS") && t.contains(&"Git") && t.contains(&"Docker"));
+        assert!(!t.contains(&"git status") && !t.contains(&"docker ps"));
+        // Closed vaults show their command count.
+        assert!(t.contains(&"2") && t.contains(&"1"));
+        let git = closed.texts.iter().find(|t| t.text == "Git").unwrap();
+        assert_eq!(
+            hit(&closed, git.top),
+            Some(SidebarHit::ToggleVault("gt".into()))
+        );
+        let open = BTreeSet::from(["dk".to_owned()]);
+        let one = layout(&Sidebar {
+            open_vaults: &open,
+            ..view(&[], &[], &vaults)
+        });
+        let t = texts(&one);
+        assert!(t.contains(&"docker ps") && !t.contains(&"git status"));
+        assert!(t.contains(&"▸") && t.contains(&"▾"));
+        // A fractional cell width still fits the right-aligned count.
+        let fractional = layout(&Sidebar {
+            cell_width: 6.2,
+            width: sidebar_width(true, 6.2, 4000),
+            ..view(&[], &[], &vaults)
+        });
+        assert!(texts(&fractional).contains(&"2"));
+        // A long name is cut so its count still shows.
+        let long = [VaultGroup {
+            shortcut: "srv".into(),
+            name: "Server administration and monitoring".into(),
+            commands: vec!["df -h".into(); 3],
+        }];
+        let t = layout(&view(&[], &[], &long));
+        let t = texts(&t);
+        assert!(t.contains(&"3"), "{t:?}");
+        assert!(
+            t.iter()
+                .any(|text| text.starts_with("Server") && text.ends_with('…'))
+        );
+    }
+
+    #[test]
+    fn the_vaults_section_folds_to_its_header_with_a_count() {
+        let vaults = [VaultGroup {
+            shortcut: "gt".into(),
+            name: "Git".into(),
+            commands: vec!["git status".into()],
+        }];
+        let folded = layout(&Sidebar {
+            vaults_open: false,
+            ..view(&[], &[], &vaults)
+        });
+        let t = texts(&folded);
+        assert!(t.contains(&"▸ VAULTS") && t.contains(&"1"));
+        assert!(!t.contains(&"Git"));
+        let header = folded.texts.iter().find(|t| t.text == "▸ VAULTS").unwrap();
+        assert_eq!(hit(&folded, header.top), Some(SidebarHit::ToggleVaults));
     }
 }

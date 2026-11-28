@@ -52,7 +52,7 @@ use nulix::{
     },
 };
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ffi::OsString,
     path::PathBuf,
     sync::Arc,
@@ -116,6 +116,10 @@ struct SidebarState {
     agents: BTreeMap<PaneId, Vec<sidebar::AgentKind>>,
     branches: HashMap<PathBuf, Option<String>>,
     vaults: Vec<sidebar::VaultGroup>,
+    /// The VAULTS section is unfolded (vaults themselves start closed).
+    vaults_open: bool,
+    /// Shortcuts of the vaults opened by a click.
+    open_vaults: BTreeSet<String>,
     refresh_at: Option<Instant>,
 }
 
@@ -126,6 +130,8 @@ impl Default for SidebarState {
             agents: BTreeMap::new(),
             branches: HashMap::new(),
             vaults: Vec::new(),
+            vaults_open: true,
+            open_vaults: BTreeSet::new(),
             refresh_at: None,
         }
     }
@@ -2217,6 +2223,8 @@ impl TerminalWindow {
             spaces: &spaces,
             agents: &agents,
             vaults: &self.sidebar.vaults,
+            vaults_open: self.sidebar.vaults_open,
+            open_vaults: &self.sidebar.open_vaults,
             width,
             height: gpu.config.height,
             cell_width: gpu.cell_width,
@@ -2287,6 +2295,16 @@ impl TerminalWindow {
             Some(sidebar::SidebarHit::Command(text)) => {
                 if self.write_focused(text.as_bytes()).is_ok() {
                     self.scroll_focused_to_bottom();
+                }
+                self.request_redraw();
+            }
+            Some(sidebar::SidebarHit::ToggleVaults) => {
+                self.sidebar.vaults_open = !self.sidebar.vaults_open;
+                self.request_redraw();
+            }
+            Some(sidebar::SidebarHit::ToggleVault(shortcut)) => {
+                if !self.sidebar.open_vaults.remove(&shortcut) {
+                    self.sidebar.open_vaults.insert(shortcut);
                 }
                 self.request_redraw();
             }

@@ -201,6 +201,11 @@ fn command_completions(
     pos: usize,
     context: &CompletionContext,
 ) -> Vec<Suggestion> {
+    // With nothing typed every command on PATH would match (thousands of
+    // names), which helps nobody: Tab lists nothing until a letter is typed.
+    if prefix.is_empty() {
+        return Vec::new();
+    }
     context
         .command_names
         .iter()
@@ -489,6 +494,23 @@ mod tests {
         assert_eq!(values(complete("ec", 2, &context)), vec!["echo"]);
         assert_eq!(values(complete("jo", 2, &context)), vec!["jobs"]);
         assert_eq!(values(complete("gre", 3, &context)), vec!["greet"]);
+    }
+
+    #[test]
+    fn tab_without_a_typed_command_lists_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        executable(&temp.path().join("unique-tool"));
+        std::fs::write(temp.path().join("notes.txt"), "").unwrap();
+        let context = context(temp.path(), vec![temp.path().to_path_buf()]);
+
+        assert!(complete("", 0, &context).is_empty());
+        assert!(complete("   ", 3, &context).is_empty());
+        assert!(complete("echo x | ", 9, &context).is_empty());
+        assert!(complete("true; ", 6, &context).is_empty());
+        // Arguments still complete files with nothing typed, and one letter
+        // still completes commands.
+        assert!(values(complete("cat ", 4, &context)).contains(&"notes.txt".to_owned()));
+        assert_eq!(values(complete("u", 1, &context)), vec!["unique-tool"]);
     }
 
     #[test]

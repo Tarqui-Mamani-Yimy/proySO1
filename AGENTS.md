@@ -163,7 +163,7 @@ crates/shell/
   src/command_word.rs Shared command-name-position scanner for aliases, completion and highlighting
   src/vault.rs    Saved-command vaults (`SHELLUX_VAULT`), listed by Tab on their shortcut
   src/vault_cmd.rs `vt` builtin: list, create, fill and remove vaults in the vault file
-  src/completion.rs Tab completion of commands, paths and variables
+  src/completion.rs Tab completion of commands (none until a letter is typed), paths and variables
   src/highlighter.rs Syntax highlighting from the epsh lexer (SHELLUX_HIGHLIGHT=0 disables it)
   src/history_hint.rs Ghost-text hints from history
   src/policy.rs   Opt-in `SHELLUX_POLICY` command/write policy parser and hooks

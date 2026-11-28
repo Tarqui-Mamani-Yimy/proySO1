@@ -2432,6 +2432,63 @@ fn tab_completes_executable_relative_path_command() {
 }
 
 #[test]
+fn tab_on_a_vault_shortcut_inserts_its_saved_command() {
+    let _pty_test_guard = serialize_pty_test();
+    let (mut session, dir) = session();
+
+    session.exp_string("$ ").unwrap();
+    // The default vault file is reloaded before the next prompt.
+    std::fs::write(
+        dir.path().join(".shellux_vault"),
+        "[gt] Git\nprintf 'vault-%s\\n' inserted\n",
+    )
+    .unwrap();
+    submit(&mut session, ":");
+    session.exp_string("$ ").unwrap();
+    session.send("gt").unwrap();
+    session.send("\t").unwrap();
+    submit(&mut session, "");
+    assert_no_output(&session.exp_string("vault-inserted\r\n").unwrap());
+    session.exp_string("$ ").unwrap();
+    submit(&mut session, "exit");
+    exited(&mut session, 0);
+}
+
+#[test]
+fn tab_on_a_vault_shortcut_lists_commands_and_bad_lines_are_reported() {
+    let _pty_test_guard = serialize_pty_test();
+    let (mut session, dir) = session_with_term(&[], None, "xterm-256color");
+    let vault = dir.path().join(".shellux_vault");
+
+    session.exp_string("$ ").unwrap();
+    std::fs::write(
+        &vault,
+        "echo orphan\n[dk] Docker\n## list containers\ndocker ps -a\ndocker images\n",
+    )
+    .unwrap();
+    submit(&mut session, ":");
+    session
+        .exp_string(&format!(
+            "shellux: vault {}:1: command outside a vault; start one with [SHORTCUT] NAME",
+            vault.display()
+        ))
+        .unwrap();
+    session.exp_string("$ ").unwrap();
+    session.send("dk").unwrap();
+    session.send("\t").unwrap();
+    session.flush().unwrap();
+    let mut menu_output = session.exp_string("docker images").unwrap();
+    menu_output.push_str("docker images");
+    let menu = String::from_utf8(strip_ansi_escapes::strip(menu_output)).unwrap();
+    assert!(menu.contains("docker ps -a"), "menu: {menu:?}");
+    assert!(menu.contains("Docker: list containers"), "menu: {menu:?}");
+    session.send_control('c').unwrap();
+    session.exp_string("$ ").unwrap();
+    submit(&mut session, "exit");
+    exited(&mut session, 0);
+}
+
+#[test]
 fn tab_lists_multiple_file_matches() {
     let _pty_test_guard = serialize_pty_test();
     let (mut session, dir) = session_with_term(&[], None, "xterm-256color");

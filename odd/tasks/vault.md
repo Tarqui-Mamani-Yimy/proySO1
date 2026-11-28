@@ -1,0 +1,20 @@
+# Vault — saved commands completed from a user-chosen shortcut
+
+Objective: users group saved commands into named vaults (Git, Docker, server administration) and pick a shortcut per vault; typing the shortcut and pressing Tab lists that vault's commands.
+Branch: `feat/vault`. Delivery: single work unit (forecast ~400 authored lines). Test runner: `cargo test -p shellux` (unit + `--test repl`).
+
+## Specs
+
+- **S1** — Vaults and shortcuts (user, verbatim): "imagino que tenemos apartados de comandos guardados en donde hay un vault para git, docker y Administracion de Servidores, en donde el usuario pueda elegir su propio atajo de que tipos de comandos quiere poder elegir, por ejemplo digamos lo siguiente, el usuario crea el Vault de GIT en donde el eligio como atajo \"gt\" y luego presiona TAB, deberia de poder todos los comandos que guardo el mismo sobre el tema de git". A vault file holds named vaults, each with a user-chosen shortcut and its saved commands.
+- **S2** — Tab on the shortcut: when the word at the cursor, in command position, is exactly an unquoted vault shortcut, Tab lists only that vault's commands (in file order, with their descriptions); choosing one replaces the shortcut with the command text, which is never run automatically.
+- **S3** — Conflicts (agreed design): the vault activates only on an exact shortcut match; a shortcut that is also a command name is reported once when the file is loaded.
+- **S4** — File (assumption: follows `.shelluxrc` / `.shellux_history`): `$SHELLUX_VAULT` when non-empty, else `$HOME/.shellux_vault`. Format: `[SHORTCUT] NAME` starts a vault, `# ...` is a comment, `## TEXT` describes the next command, any other non-blank line is a command. Reloaded before a prompt when the file changes. A missing default file is silent; a missing explicit file and bad lines print `shellux: vault FILE[:LINE]: MESSAGE` and the session continues. Interactive REPL only. Documented in AGENTS.md and README.
+
+## Tasks
+
+- [x] T1 — S1-S4: `crates/shell/src/vault.rs` parser + reload, completion hook, PTY test, docs. Route: inline (one understood change, no writer reason). RED: completion tests failed to compile (no `vaults` field); GREEN: `cargo test -p shellux` 99 unit + 8 cli + 120 repl pass, clippy clean. Commit: `feat(shellux): complete saved vault commands from a shortcut`.
+
+## Log
+
+- **L1** (2026-11-28, user): "si, hagamos esa funcionalidad, habre una rama por si acaso" (after agreeing to record the design in `odd/tasks/vault.md`).
+- **L2**: no TOML dependency (project parsers are hand-written); `vault` is a real command (HashiCorp Vault), so headers use `[SHORTCUT] NAME`.

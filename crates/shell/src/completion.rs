@@ -4,7 +4,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+use std::sync::Mutex;
+
 use crate::aliases::{Aliases, SharedAliases, lock};
+use crate::vault::{Vault, VaultFile, Vaults};
 use epsh::builtins::BUILTIN_NAMES;
 use epsh::eval::Shell;
 use epsh::lexer::{Lexer, Token};
@@ -15,6 +18,8 @@ pub(crate) struct CompletionContext {
     cwd: PathBuf,
     command_names: BTreeSet<String>,
     variables: Vec<String>,
+    /// Saved-command vaults; Tab on an exact shortcut lists one (`crate::vault`).
+    vaults: Arc<Vaults>,
 }
 
 impl CompletionContext {
@@ -55,6 +60,7 @@ impl CompletionContext {
             cwd,
             command_names,
             variables: shell.vars().names().map(str::to_owned).collect(),
+            vaults: Arc::default(),
         }
     }
 
@@ -79,19 +85,36 @@ impl CompletionContext {
 pub(crate) struct CompletionState {
     context: Arc<RwLock<CompletionContext>>,
     aliases: SharedAliases,
+    vault: Arc<Mutex<VaultFile>>,
 }
 
 impl CompletionState {
     pub(crate) fn new(shell: &Shell, aliases: SharedAliases) -> Self {
-        let context = CompletionContext::from_shell_and_aliases(shell, &lock(&aliases));
-        Self {
-            context: Arc::new(RwLock::new(context)),
+        let state = Self {
+            context: Arc::default(),
             aliases,
-        }
+            vault: Arc::default(),
+        };
+        state.refresh(shell);
+        state
     }
 
+    /// Snapshot the shell for completion and reload the vault file when it
+    /// changed, printing its diagnostics to stderr.
     pub(crate) fn refresh(&self, shell: &Shell) {
-        let context = CompletionContext::from_shell_and_aliases(shell, &lock(&self.aliases));
+        let mut context = CompletionContext::from_shell_and_aliases(shell, &lock(&self.aliases));
+        let mut vault = self
+            .vault
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let messages = vault.refresh(crate::vault::location(shell), |name| {
+            context.command_names.contains(name)
+        });
+        for message in messages {
+            eprintln!("{message}");
+        }
+        context.vaults = vault.vaults();
+        drop(vault);
         *self
             .context
             .write()
@@ -153,6 +176,12 @@ fn complete(line: &str, pos: usize, context: &CompletionContext) -> Vec<Suggesti
             .collect();
     }
 
+    if command_position(&line[..start])
+        && let Some(vault) = vault_at(raw_prefix, &line[pos..], context)
+    {
+        return vault_completions(vault, start, pos);
+    }
+
     let decoded_prefix = unescape_shell_word(raw_prefix);
     if command_position(&line[..start]) && decoded_prefix.contains('/') {
         file_completions(&decoded_prefix, start, pos, context, true)
@@ -177,6 +206,36 @@ fn command_completions(
             value: escape_shell_word(name),
             span: Span::new(start, pos),
             append_whitespace: true,
+            ..Suggestion::default()
+        })
+        .collect()
+}
+
+/// The vault whose shortcut is exactly the unquoted word ending at the cursor.
+fn vault_at<'a>(word: &str, after: &str, context: &'a CompletionContext) -> Option<&'a Vault> {
+    let word_ends_here = after
+        .chars()
+        .next()
+        .is_none_or(|ch| ch.is_whitespace() || ";|&<>()".contains(ch));
+    if !word_ends_here || word.is_empty() || word.contains(['\\', '\'', '"']) {
+        return None;
+    }
+    context.vaults.find(word)
+}
+
+/// The vault's commands, replacing the shortcut; they are inserted, never run.
+fn vault_completions(vault: &Vault, start: usize, pos: usize) -> Vec<Suggestion> {
+    vault
+        .commands
+        .iter()
+        .map(|command| Suggestion {
+            value: command.run.clone(),
+            description: Some(match &command.description {
+                Some(description) => format!("{}: {description}", vault.name),
+                None => vault.name.clone(),
+            }),
+            span: Span::new(start, pos),
+            append_whitespace: false,
             ..Suggestion::default()
         })
         .collect()
@@ -446,6 +505,7 @@ mod tests {
                 .chain(executable_names(&path))
                 .collect(),
             variables: vec!["PATH".into(), "PROJECT_ROOT".into()],
+            vaults: Arc::default(),
         }
     }
 
@@ -638,5 +698,58 @@ mod tests {
         assert!(context.resolves_command("zzgreet"));
         assert_eq!(values(complete("zzg", 3, &context)), vec!["zzgreet"]);
         assert!(values(complete("echo zzg", 8, &context)).is_empty());
+    }
+
+    fn vault_context(cwd: &Path) -> CompletionContext {
+        let mut context = context(cwd, vec![]);
+        let (vaults, diagnostics) = crate::vault::parse(
+            "[gt] Git\n## undo the last commit\ngit reset --soft HEAD~1\ngit log --oneline -20\n\
+             [echo] Shadow\nprintf shadow\n",
+        );
+        assert!(diagnostics.is_empty());
+        context.vaults = Arc::new(vaults);
+        context
+    }
+
+    #[test]
+    fn vault_shortcut_lists_its_commands_in_file_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = vault_context(temp.path());
+
+        for line in ["gt", "echo x | gt", "true && gt"] {
+            let result = complete(line, line.len(), &context);
+            assert_eq!(
+                values(result.clone()),
+                vec!["git reset --soft HEAD~1", "git log --oneline -20"],
+                "line={line:?}"
+            );
+            let start = line.len() - 2;
+            assert!(
+                result
+                    .iter()
+                    .all(|item| item.span == reedline::Span::new(start, line.len()))
+            );
+            assert!(result.iter().all(|item| !item.append_whitespace));
+            assert_eq!(
+                result[0].description.as_deref(),
+                Some("Git: undo the last commit")
+            );
+            assert_eq!(result[1].description.as_deref(), Some("Git"));
+        }
+    }
+
+    #[test]
+    fn vault_shortcut_needs_an_exact_unquoted_command_word() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = vault_context(temp.path());
+
+        // Prefix, argument position, quoting, and a word continuing past the cursor.
+        assert_eq!(values(complete("g", 1, &context)), vec!["greet"]);
+        assert!(values(complete("echo gt", 7, &context)).is_empty());
+        assert!(values(complete("'gt'", 4, &context)).is_empty());
+        assert!(values(complete("gtx", 2, &context)).is_empty());
+        // A shortcut that is also a command name lists the vault on an exact match.
+        assert_eq!(values(complete("echo", 4, &context)), vec!["printf shadow"]);
+        assert_eq!(values(complete("ec", 2, &context)), vec!["echo"]);
     }
 }

@@ -9,6 +9,7 @@ mod prompt;
 mod repl;
 mod sysinfo;
 mod terminal;
+mod vault;
 
 fn main() {
     epsh::cli::run(Some(repl::run));

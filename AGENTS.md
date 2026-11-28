@@ -80,6 +80,33 @@ rc-file definitions apply at later prompts, but files sourced with `.` (includin
 the rc file itself) are never expanded. Alias names complete and highlight as
 commands. The builtins are registered by the REPL only, so `-c`, scripts and piped
 input neither define nor expand aliases.
+Vaults group saved commands under a shortcut the user picks
+(`crates/shell/src/vault.rs`, `odd/tasks/vault.md`). The file is non-empty
+`$SHELLUX_VAULT`, else `$HOME/.shellux_vault`; lines are trimmed, `[SHORTCUT] NAME`
+starts a vault (NAME defaults to SHORTCUT; a `[` followed by a blank is a command,
+so `[ -f x ] && ...` can be saved), `## TEXT` describes the next command, other `#`
+lines are comments and every other line is a command. Shortcuts use letters,
+digits and `_ - . , @ % +`. Typing a shortcut as an unquoted command word and
+pressing Tab lists only that vault's commands in file order, described as
+`NAME` or `NAME: TEXT` (one command is inserted directly); the choice replaces the
+shortcut and is never run on its own. A prefix such as `g`, an argument position
+or a quoted word completes normally. The file is reloaded before a prompt when it
+changes; a missing default file is silent, while a missing explicit file, an
+unreadable file and bad lines (a command before any vault, a duplicate shortcut,
+an invalid shortcut, an unclosed `[`) print `shellux: vault FILE[:LINE]: MESSAGE`
+once per change, skipping that line or vault. A shortcut that is also a command
+name is reported (`shortcut gt is also a command; Tab after it lists the vault`)
+and still lists the vault on an exact match. Only the interactive REPL reads it.
+Example:
+
+```
+[gt] Git
+## undo the last commit
+git reset --soft HEAD~1
+git log --oneline -20
+[srv] Server administration
+systemctl --failed
+```
 `fg %n` resumes a job in the foreground and `bg %n` in the background; before each
 prompt shellux reports changed background jobs (`[n]+ Done/Stopped/Killed`), and
 `exit` with stopped jobs warns once. `exec CMD` replaces the shell with CMD and
@@ -110,6 +137,7 @@ crates/shell/
   src/terminal.rs Interactive-only process group, signal policy and tty modes
   src/jobs.rs     Job table, job specs and the `jobs`, `fg` and `bg` builtins
   src/aliases.rs  Alias table, `alias`/`unalias` builtins and REPL-line alias expansion
+  src/vault.rs    Saved-command vaults (`SHELLUX_VAULT`), listed by Tab on their shortcut
   src/completion.rs Tab completion of commands, paths and variables
   src/highlighter.rs Syntax highlighting from the epsh lexer (SHELLUX_HIGHLIGHT=0 disables it)
   src/history_hint.rs Ghost-text hints from history

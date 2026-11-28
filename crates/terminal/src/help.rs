@@ -34,7 +34,7 @@ const ENTRY_GAP: u32 = 2;
 const COLUMN_GAP: u32 = 4;
 /// Groups of the left and right column, by index into [`help_groups`].
 const LEFT_GROUPS: [usize; 3] = [0, 1, 3];
-const RIGHT_GROUPS: [usize; 2] = [2, 4];
+const RIGHT_GROUPS: [usize; 3] = [2, 4, 5];
 
 /// What a key press means to the help overlay.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -170,6 +170,17 @@ pub fn help_groups(macos: bool) -> Vec<HelpGroup> {
                 entry("paneles y estado", "nulixctl list"),
                 entry("esperar un comando", "nulixctl wait"),
                 entry("sesión persistente", "nulix --session NAME"),
+            ],
+        },
+        // shellux saved-command vaults (`crates/shell/src/vault.rs`).
+        HelpGroup {
+            name: "Vault",
+            commands: true,
+            entries: vec![
+                entry("comandos guardados", "ATAJO + Tab"),
+                entry("ver vaults", "vt list"),
+                entry("nuevo vault", "vt new ATAJO NOMBRE"),
+                entry("guardar comando", "vt add ATAJO CMD"),
             ],
         },
     ]
@@ -387,7 +398,10 @@ mod tests {
     fn help_lists_the_linux_bindings_by_group() {
         let groups = help_groups(false);
         let names: Vec<_> = groups.iter().map(|group| group.name).collect();
-        assert_eq!(names, ["Paneles", "Tabs", "Bloques", "Copiar", "Sesión"]);
+        assert_eq!(
+            names,
+            ["Paneles", "Tabs", "Bloques", "Copiar", "Sesión", "Vault"]
+        );
         assert_eq!(
             flat(&groups),
             [
@@ -409,10 +423,14 @@ mod tests {
                 ("Sesión", "paneles y estado", "nulixctl list"),
                 ("Sesión", "esperar un comando", "nulixctl wait"),
                 ("Sesión", "sesión persistente", "nulix --session NAME"),
+                ("Vault", "comandos guardados", "ATAJO + Tab"),
+                ("Vault", "ver vaults", "vt list"),
+                ("Vault", "nuevo vault", "vt new ATAJO NOMBRE"),
+                ("Vault", "guardar comando", "vt add ATAJO CMD"),
             ]
         );
         let commands: Vec<_> = groups.iter().map(|group| group.commands).collect();
-        assert_eq!(commands, [false, false, false, false, true]);
+        assert_eq!(commands, [false, false, false, false, true, true]);
     }
 
     #[test]
@@ -440,6 +458,10 @@ mod tests {
                 "nulixctl list",
                 "nulixctl wait",
                 "nulix --session NAME",
+                "ATAJO + Tab",
+                "vt list",
+                "vt new ATAJO NOMBRE",
+                "vt add ATAJO CMD",
             ]
         );
     }

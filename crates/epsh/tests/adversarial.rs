@@ -200,20 +200,50 @@ fn trap_exit_sees_exit_status_and_override() {
 }
 
 #[test]
-#[ignore = "finding: unbounded shell function recursion crashes with stack overflow (SIGABRT)"]
 fn deep_function_recursion_stack_overflow() {
     assert_matches_dash(b"f() { f; }; f\n");
+    let out = run_shell_stdin(epsh_bin(), b"f() { f; }; f\n");
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("maximum function recursion depth (1000) reached"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]
-#[ignore = "finding: deeply nested subshells (5000 parens) crash parser with stack overflow"]
+fn bounded_function_recursion_below_the_limit_still_runs() {
+    assert_matches_dash(b"n=0; f() { n=$((n+1)); [ $n -lt 900 ] && f; }; f; echo $n\n");
+}
+
+#[test]
 fn deep_nested_subshell_parens_stack_overflow() {
-    let mut script = Vec::with_capacity(10_010);
-    script.extend(std::iter::repeat_n(b'(', 5000));
-    script.extend_from_slice(b"true");
-    script.extend(std::iter::repeat_n(b')', 5000));
-    script.push(b'\n');
-    assert_matches_dash(&script);
+    let nested = |depth: usize| {
+        let mut script = Vec::with_capacity(2 * depth + 10);
+        script.extend(std::iter::repeat_n(b'(', depth));
+        script.extend_from_slice(b"echo ok");
+        script.extend(std::iter::repeat_n(b')', depth));
+        script.push(b'\n');
+        script
+    };
+    // Past the nesting limit: a syntax error, never a stack overflow abort.
+    let deep = run_shell_stdin(epsh_bin(), &nested(5000));
+    assert!(!deep.timed_out);
+    assert_eq!(
+        deep.status,
+        Some(2),
+        "stderr: {}",
+        String::from_utf8_lossy(&deep.stderr)
+    );
+    assert!(deep.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&deep.stderr).contains("nested more than 1000 levels"),
+        "stderr: {}",
+        String::from_utf8_lossy(&deep.stderr)
+    );
+    // Below it, deep nesting still runs.
+    let fine = run_shell_stdin(epsh_bin(), &nested(900));
+    assert_eq!((fine.status, fine.stdout), (Some(0), b"ok\n".to_vec()));
 }
 
 #[test]

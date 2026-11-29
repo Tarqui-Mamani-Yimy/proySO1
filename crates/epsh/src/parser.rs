@@ -23,7 +23,16 @@ pub struct Parser {
     consumed_eof: bool,
     /// EOF where an unescaped physical newline is forbidden by the grammar.
     invalid_line_end: bool,
+    /// Commands open around the one being parsed (subshells, groups, `if`,
+    /// loops...); bounded by [`MAX_NESTING`] so deep input cannot overflow
+    /// the stack of this recursive-descent parser.
+    nesting: usize,
 }
+
+/// Deepest command nesting the parser accepts. The parser and the evaluator
+/// both recurse per level; 2000 levels still fit an 8 MiB stack in a debug
+/// build, so 1000 keeps a safe margin.
+pub const MAX_NESTING: usize = 1000;
 
 impl Parser {
     pub fn new(source: &str) -> Self {
@@ -32,6 +41,7 @@ impl Parser {
             heredoc_bodies: Vec::new(),
             consumed_eof: false,
             invalid_line_end: false,
+            nesting: 0,
         }
     }
 
@@ -41,6 +51,7 @@ impl Parser {
             heredoc_bodies: Vec::new(),
             consumed_eof: false,
             invalid_line_end: false,
+            nesting: 0,
         }
     }
 
@@ -381,6 +392,20 @@ impl Parser {
     ///         | func_def
     ///         | simple_command
     fn parse_command(&mut self) -> Result<Command, ShellError> {
+        if self.nesting >= MAX_NESTING {
+            let (_, span) = self.peek()?;
+            return Err(ShellError::Syntax {
+                msg: format!("commands nested more than {MAX_NESTING} levels deep"),
+                span,
+            });
+        }
+        self.nesting += 1;
+        let command = self.parse_command_at_depth();
+        self.nesting -= 1;
+        command
+    }
+
+    fn parse_command_at_depth(&mut self) -> Result<Command, ShellError> {
         let (tok, _span) = self.peek()?;
 
         match tok {

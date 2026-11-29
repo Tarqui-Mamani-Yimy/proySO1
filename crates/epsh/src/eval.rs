@@ -400,6 +400,10 @@ pub enum CommandPolicyDecision {
 /// installed so they are checked too.
 pub type CommandPolicyHandler = Box<dyn FnMut(&[ShellBytes]) -> CommandPolicyDecision + Send>;
 
+/// Deepest function call nesting, as in dash: 1000 calls still leave the
+/// stack roughly two thirds free in a debug build on an 8 MiB stack.
+pub const MAX_FUNCTION_DEPTH: usize = 1000;
+
 /// A POSIX shell interpreter instance.
 ///
 /// Each `Shell` maintains its own variable scope, working directory, function
@@ -437,6 +441,8 @@ pub struct Shell {
     pub(crate) cwd_is_canonical: bool,
     /// Number of nested loops (for break/continue counting)
     pub(crate) loop_depth: usize,
+    /// Function calls currently running, bounded by [`MAX_FUNCTION_DEPTH`].
+    pub(crate) function_depth: usize,
     /// Shell options
     pub(crate) opts: ShellOpts,
     /// Trap handlers: signal name → command string
@@ -815,6 +821,7 @@ impl ShellBuilder {
             cwd,
             cwd_is_canonical,
             loop_depth: 0,
+            function_depth: 0,
             opts: ShellOpts {
                 errexit: self.errexit,
                 nounset: self.nounset,
@@ -885,6 +892,7 @@ impl Shell {
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
             cwd_is_canonical: true,
             loop_depth: 0,
+            function_depth: 0,
             opts: ShellOpts::default(),
             traps: FxHashMap::default(),
             tested: false,
@@ -2677,6 +2685,10 @@ impl Shell {
     }
 
     /// Evaluate a function call.
+    ///
+    /// Calls nest at most [`MAX_FUNCTION_DEPTH`] deep, like dash, so runaway
+    /// recursion (`f() { f; }; f`) ends with an error instead of overflowing
+    /// the stack.
     fn eval_function(
         &mut self,
         body: &Command,
@@ -2712,10 +2724,20 @@ impl Shell {
         );
 
         // Execute function body
-        let result = match self.eval_command_internal(body) {
-            Ok(s) => Ok(s),
-            Err(EvalError::Shell(ShellError::Return(n))) => Ok(n),
-            Err(e) => Err(e),
+        let result = if self.function_depth >= MAX_FUNCTION_DEPTH {
+            Err(EvalError::Shell(ShellError::Runtime {
+                msg: format!("maximum function recursion depth ({MAX_FUNCTION_DEPTH}) reached"),
+                span: _span,
+            }))
+        } else {
+            self.function_depth += 1;
+            let result = self.eval_command_internal(body);
+            self.function_depth -= 1;
+            match result {
+                Ok(s) => Ok(s),
+                Err(EvalError::Shell(ShellError::Return(n))) => Ok(n),
+                Err(e) => Err(e),
+            }
         };
 
         // Restore state

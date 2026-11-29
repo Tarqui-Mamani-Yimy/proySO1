@@ -1011,12 +1011,17 @@ impl Lexer {
                     });
                 }
                 Some(')') => {
-                    depth -= 1;
-                    if depth == 0 {
+                    if may_hold_unbalanced_paren(&content) {
+                        // Parentheses in case patterns and here-document
+                        // bodies need not balance, so ask the parser instead.
                         if !paren_continues_cmd_subst(&content) {
                             return Ok(content);
                         }
-                        depth = 1;
+                    } else {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Ok(content);
+                        }
                     }
                     content.push(')');
                 }
@@ -1511,21 +1516,25 @@ fn try_split_assignment(parts: &[WordPart]) -> Option<(String, Vec<WordPart>)> {
 
 use crate::parser::{Parser, coalesce_literals, parse_cmdsubst_content};
 
-/// Whether a `)` that balances the parentheses of `$(` still belongs to the
-/// command inside it, as dash decides by parsing the substitution
-/// recursively: after a case pattern (`case x in x)`) or inside a
-/// here-document body, `content` followed by `)` is still a valid (possibly
-/// unfinished) program, while the `)` that closes the substitution makes it
-/// a syntax error. Only content that can hold such a `)` is parsed, so plain
-/// substitutions are not parsed twice.
+/// Whether the content of `$(` can hold a `)` that does not close it: a
+/// case pattern (`case x in x)`) or a here-document body. Content grows
+/// while it is read, so once this holds it keeps holding.
+fn may_hold_unbalanced_paren(content: &str) -> bool {
+    content.contains("case") || content.contains("<<")
+}
+
+/// Whether a `)` read inside `$(` still belongs to the command inside it,
+/// as dash decides by parsing the substitution recursively: after a case
+/// pattern or inside a here-document body, `content` followed by `)` is
+/// still a program or an unfinished one. The `)` that closes the
+/// substitution is a syntax error there, also when it follows a
+/// here-document operator whose body starts on a later line
+/// (`$(cat <<EOF)`).
 fn paren_continues_cmd_subst(content: &str) -> bool {
-    if !content.contains("case") && !content.contains("<<") {
-        return false;
-    }
     let mut candidate = String::with_capacity(content.len() + 1);
     candidate.push_str(content);
     candidate.push(')');
-    Parser::new(&candidate).parse_interactive().is_ok()
+    Parser::new(&candidate).parses_as_prefix()
 }
 
 /// Extract the plain text from word parts (for heredoc delimiter, func name, for-var, etc.).

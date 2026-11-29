@@ -397,7 +397,11 @@ impl Shell {
     fn builtin_shift(&mut self, args: &[String]) -> crate::eval::EvalResult<ExitStatus> {
         let n = match args.get(1) {
             None => 1,
-            Some(arg) => match arg.parse::<usize>() {
+            // Surrounding blanks are allowed, as in dash (`shift ' 2'`).
+            Some(arg) => match arg
+                .trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r'))
+                .parse::<usize>()
+            {
                 Ok(n) => n,
                 Err(_) => {
                     self.err_msg(&format!("shift: Illegal number: {arg}"));

@@ -75,6 +75,17 @@ impl Parser {
         }
     }
 
+    /// Whether the input is a valid program or a prefix of one that only
+    /// ran out of input (an open construct or here-document body). Unlike
+    /// `parse_interactive`, a syntax error before the end of the input is
+    /// never a prefix, even while a here-document body is still pending.
+    pub(crate) fn parses_as_prefix(&mut self) -> bool {
+        match self.parse() {
+            Ok(_) => true,
+            Err(_) => self.consumed_eof && !self.invalid_line_end,
+        }
+    }
+
     /// Peek at the next token without consuming it.
     fn peek(&mut self) -> Result<(Token, Span), ShellError> {
         let (tok, span) = self.lexer.next_token()?;

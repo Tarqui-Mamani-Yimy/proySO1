@@ -200,6 +200,18 @@ fn cmdsubst_heredoc_containing_rparen() {
 }
 
 #[test]
+fn cmdsubst_heredoc_body_after_the_closing_paren() {
+    // The here-document starts after the line holding `)`, so that `)`
+    // closes the substitution.
+    assert_matches_dash(b"x=$(echo <<EOF)\nhi\nEOF\necho \"[$x]\"\n");
+    assert_matches_dash(b"echo $(cat <<EOF)\nbody\nEOF\necho next\n");
+    assert_matches_dash(b"echo $(cat <<EOF; echo two)\nbody\nEOF\n");
+    // Parentheses inside a body that is inside the substitution.
+    assert_matches_dash(b"echo $(cat <<EOF\na ) b ( c\nEOF\n)\n");
+    assert_matches_dash(b"echo $(cat <<EOF\n(\nEOF\n)\n");
+}
+
+#[test]
 fn ifs_mixed_whitespace_and_nonws_leading_delim() {
     assert_matches_dash(
         b"IFS=' :'; x=' : a : : b : '; set -- $x; printf '<%s>' \"$@\"; echo \" ($#)\"\n",
@@ -388,6 +400,7 @@ fn test_integer_overflow_silent_match() {
 fn shift_too_many_does_not_abort_noninteractive() {
     assert_matches_dash(b"set -- a b; shift 5; echo $?:$#\n");
     assert_matches_dash(b"set -- a b; shift abc; echo $?:$#\n");
+    assert_matches_dash(b"set -- 1 2 3; shift ' 2'; echo $#; shift '1 '; echo $#\n");
     assert_matches_dash(b"set -- a b; shift 5 || echo caught; echo after\n");
     // A subshell or `command` contains the abort; shifting within range works.
     assert_matches_dash(b"set -- a b; (shift 5); echo sub:$?; command shift 5; echo cmd:$?\n");
@@ -444,6 +457,17 @@ fn expand_prompt_trailing_backslash_leaks_delimiter() {
     assert_eq!(expand(&mut shell, "a\\\\"), Ok("a\\".to_owned()));
     assert_eq!(expand(&mut shell, "a\\\\\\"), Ok("a\\\\".to_owned()));
     assert_eq!(expand(&mut shell, "x\\$y"), Ok("x$y".to_owned()));
+}
+
+#[test]
+fn bare_redirection_failure_continues_with_status_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing");
+    let m = missing.display();
+    assert_matches_dash(format!("< {m}; echo st:$?\n").as_bytes());
+    assert_matches_dash(format!("< {m} || echo alt; echo st:$?\n").as_bytes());
+    assert_matches_dash(format!("A=1 < {m}; echo \"st:$? A:$A\"\n").as_bytes());
+    assert_matches_dash(format!("set -e; < {m}; echo unreachable\n").as_bytes());
 }
 
 #[test]

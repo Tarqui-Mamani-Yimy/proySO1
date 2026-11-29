@@ -2574,7 +2574,16 @@ impl Shell {
             // and its policy) and closed again. They are in place while the
             // assignments expand (`A=$(cat) < f` reads f), which apply in
             // order only when every redirection succeeded.
-            let saved_fds = self.setup_redirections(redirs)?;
+            // A failed redirection here is reported and sets status 2 without
+            // ending the shell, as in dash (`< missing || echo alt`).
+            let saved_fds = match self.setup_redirections(redirs) {
+                Ok(saved_fds) => saved_fds,
+                Err(error @ (ShellError::Io(_) | ShellError::Runtime { .. })) => {
+                    self.err_msg(&format!("epsh: {error}"));
+                    return Ok(ExitStatus::MISUSE);
+                }
+                Err(error) => return Err(error.into()),
+            };
             let _redirection_guard = crate::redirect::RedirectionGuard::new(
                 saved_fds,
                 self.stdout_redirect_depth.clone(),

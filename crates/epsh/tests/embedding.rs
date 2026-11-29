@@ -834,6 +834,64 @@ mod embedder_builtins {
         assert!(stdout.lock().unwrap().is_empty());
     }
 
+    /// Runs `script` through `command_subst` while another thread holds the
+    /// Rust stdout or stderr lock: a forked child must not wait on a lock that
+    /// belonged to another thread at fork time (it would wait forever).
+    fn command_subst_while_another_thread_holds(lock_stderr: bool, script: &str) -> String {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            if lock_stderr {
+                let _guard = std::io::stderr().lock();
+                locked_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+            } else {
+                let _guard = std::io::stdout().lock();
+                locked_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+            }
+        });
+        locked_rx.recv().unwrap();
+        let script = script.to_owned();
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut shell = Shell::builder().build();
+            shell
+                .register_embedder_builtin("hello", |shell, argv| {
+                    shell.write_stdout(argv[1].as_bytes());
+                    Ok(ExitStatus::SUCCESS)
+                })
+                .unwrap();
+            let command = parse(&script);
+            let _ = done_tx.send(shell.command_subst(&command.commands[0]));
+        });
+        let result = done_rx.recv_timeout(Duration::from_secs(10));
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        result
+            .expect("command substitution hung on a lock held by another thread")
+            .unwrap()
+    }
+
+    #[test]
+    fn forked_substitution_does_not_wait_on_another_threads_stdout_lock() {
+        assert_eq!(
+            command_subst_while_another_thread_holds(false, "hello forked"),
+            "forked"
+        );
+    }
+
+    #[test]
+    fn forked_substitution_does_not_wait_on_another_threads_stderr_lock() {
+        // A failing `test` inside the child reports on stderr.
+        assert_eq!(
+            command_subst_while_another_thread_holds(true, "(hello ok; [ 1 -eq x ])"),
+            "ok"
+        );
+    }
+
     #[test]
     fn substitution_output_is_captured_inside_outer_redirections() {
         if isolated_test(

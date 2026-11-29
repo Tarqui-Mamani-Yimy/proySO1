@@ -13,7 +13,10 @@ pub(crate) fn test_eval(args: &[&str]) -> ExitStatus {
         Ok(true) => ExitStatus::SUCCESS,
         Ok(false) => ExitStatus::FAILURE,
         Err(msg) => {
-            eprintln!("test: {msg}");
+            // Straight to fd 2: `test` also runs in forked children, where
+            // Rust's stderr lock may belong to a thread that no longer exists.
+            let line = format!("test: {msg}\n");
+            sys::write(2, line.as_ptr().cast(), line.len());
             ExitStatus::MISUSE
         }
     }

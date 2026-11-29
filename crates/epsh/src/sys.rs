@@ -149,14 +149,15 @@ pub fn umask(mask: u32) -> u32 {
     u32::from(rustix::process::umask(Mode::from_bits_retain(mask as _)).bits())
 }
 
-/// Exit the process, flushing Rust's stdout first.
-/// The caller flushes stdout before calling so buffered output is not lost
-/// when fd 1 is a pipe (e.g. in command substitution or pipelines).
+/// Exit a forked child immediately with `status`.
+///
+/// It takes no lock: after `fork` only the calling thread exists, so a
+/// lock that another thread held at that moment (Rust's stdout or stderr,
+/// for example while a test runner prints) is never released, and waiting
+/// on it would hang the child and the parent reading its pipe. epsh writes
+/// its output straight to the file descriptors, and embedders are asked to
+/// do the same through `Shell::write_stdout`, so nothing is left buffered.
 pub fn exit_child(status: crate::error::ExitStatus) -> ! {
-    {
-        let mut out = std::io::stdout().lock();
-        let _ = std::io::Write::flush(&mut out);
-    }
     // SAFETY: _exit is always safe to call; it terminates the process immediately.
     // `rustix::runtime::exit_group` is linux_raw-only, so use libc here for
     // cross-platform parity with the original `_exit` semantics (no atexit flush).

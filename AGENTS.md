@@ -685,7 +685,10 @@ Applications can register shell-local builtins on a `Shell` instance with
 `register_embedder_builtin(name, callback)`. The callback receives `&mut Shell`
 and byte-preserving `argv` (`argv[0]` is the command name), and returns the
 normal `Result<ExitStatus, ShellError>`. Use `Shell::write_stdout` and
-`Shell::write_stderr` for output so configured stdout/stderr sinks are honored;
+`Shell::write_stderr` for output so configured stdout/stderr sinks are honored
+(forked children, such as command substitutions and pipeline stages, exit with
+`_exit` and take no lock, so text left in Rust's own `print!` buffer there is
+not flushed; a lock held by another thread at fork time could never be released);
 redirections are installed before the callback runs. An active redirection on
 fd 1 or 2 takes precedence over its configured sink; callback writes then use
 the redirected descriptor. Registered names are

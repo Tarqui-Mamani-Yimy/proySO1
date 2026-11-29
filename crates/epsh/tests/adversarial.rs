@@ -89,31 +89,26 @@ fn assert_matches_dash(script: &[u8]) {
 // ============================================================================
 
 #[test]
-#[ignore = "finding: $((1 << 64)) panics with shift overflow in arith.rs:555"]
 fn arith_shift_left_64_panics() {
     assert_matches_dash(b"echo $((1 << 64))\n");
 }
 
 #[test]
-#[ignore = "finding: $((1 << -1)) panics with shift overflow in arith.rs:555"]
 fn arith_shift_negative_panics() {
     assert_matches_dash(b"echo $((1 << -1))\n");
 }
 
 #[test]
-#[ignore = "finding: $((i64::MAX + 1)) panics with add overflow in arith.rs:557"]
 fn arith_signed_add_overflow_panics() {
     assert_matches_dash(b"echo $((9223372036854775807 + 1))\n");
 }
 
 #[test]
-#[ignore = "finding: $((-i64::MIN)) panics with negation overflow in arith.rs:613"]
 fn arith_i64_min_negation_panics() {
     assert_matches_dash(b"a=-9223372036854775807; a=$((a - 1)); echo $((-a))\n");
 }
 
 #[test]
-#[ignore = "finding: $((i64::MIN / -1)) and % -1 panic in arith.rs:564,570"]
 fn arith_i64_min_div_and_mod_neg1_panics() {
     let div = run_shell_stdin(
         epsh_bin(),
@@ -133,10 +128,29 @@ fn arith_i64_min_div_and_mod_neg1_panics() {
         "epsh panicked on i64::MIN % -1: {}",
         String::from_utf8_lossy(&rem.stderr)
     );
+    // Wrapping results: MIN / -1 stays MIN, MIN % -1 is 0.
+    assert_eq!(div.stdout, b"-9223372036854775808\n");
+    assert_eq!(rem.stdout, b"0\n");
 }
 
 #[test]
-#[ignore = "finding: short-circuited && / || / ?: branches still raise division by zero"]
+fn arith_compound_assignments_wrap_like_dash() {
+    let out = run_shell_stdin(
+        epsh_bin(),
+        b"a=9223372036854775807; : $((a += 1)); echo $a\n\
+          b=1; : $((b <<= 64)); echo $b\n\
+          c=-9223372036854775807; : $((c -= 2)); echo $c\n\
+          d=4; : $((d *= 3)); : $((d /= 2)); : $((d %= 4)); echo $d\n",
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "-9223372036854775808\n1\n9223372036854775807\n2\n",
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
 fn arith_short_circuit_div_by_zero() {
     assert_matches_dash(b"echo $((0 && 1/0))\n");
     assert_matches_dash(b"echo $((1 || 1/0))\n");

@@ -372,79 +372,33 @@ impl<'a> ArithParser<'a> {
                         self.set_var(&name, val);
                         return Ok(val);
                     }
-                    ArithToken::AddAssign => {
+                    ArithToken::AddAssign
+                    | ArithToken::SubAssign
+                    | ArithToken::MulAssign
+                    | ArithToken::DivAssign
+                    | ArithToken::ModAssign
+                    | ArithToken::ShlAssign
+                    | ArithToken::ShrAssign
+                    | ArithToken::AndAssign
+                    | ArithToken::OrAssign
+                    | ArithToken::XorAssign => {
                         self.pos += 1;
                         let right = self.parse_assignment()?;
-                        let val = self.get_var(&name) + right;
-                        self.set_var(&name, val);
-                        return Ok(val);
-                    }
-                    ArithToken::SubAssign => {
-                        self.pos += 1;
-                        let right = self.parse_assignment()?;
-                        let val = self.get_var(&name) - right;
-                        self.set_var(&name, val);
-                        return Ok(val);
-                    }
-                    ArithToken::MulAssign => {
-                        self.pos += 1;
-                        let right = self.parse_assignment()?;
-                        let val = self.get_var(&name) * right;
-                        self.set_var(&name, val);
-                        return Ok(val);
-                    }
-                    ArithToken::DivAssign => {
-                        self.pos += 1;
-                        let right = self.parse_assignment()?;
-                        if right == 0 {
-                            return Err("division by zero".into());
-                        }
-                        let val = self.get_var(&name) / right;
-                        self.set_var(&name, val);
-                        return Ok(val);
-                    }
-                    ArithToken::ModAssign => {
-                        self.pos += 1;
-                        let right = self.parse_assignment()?;
-                        if right == 0 {
-                            return Err("division by zero".into());
-                        }
-                        let val = self.get_var(&name) % right;
-                        self.set_var(&name, val);
-                        return Ok(val);
-                    }
-                    ArithToken::ShlAssign => {
-                        self.pos += 1;
-                        let right = self.parse_assignment()?;
-                        let val = self.get_var(&name) << right;
-                        self.set_var(&name, val);
-                        return Ok(val);
-                    }
-                    ArithToken::ShrAssign => {
-                        self.pos += 1;
-                        let right = self.parse_assignment()?;
-                        let val = self.get_var(&name) >> right;
-                        self.set_var(&name, val);
-                        return Ok(val);
-                    }
-                    ArithToken::AndAssign => {
-                        self.pos += 1;
-                        let right = self.parse_assignment()?;
-                        let val = self.get_var(&name) & right;
-                        self.set_var(&name, val);
-                        return Ok(val);
-                    }
-                    ArithToken::OrAssign => {
-                        self.pos += 1;
-                        let right = self.parse_assignment()?;
-                        let val = self.get_var(&name) | right;
-                        self.set_var(&name, val);
-                        return Ok(val);
-                    }
-                    ArithToken::XorAssign => {
-                        self.pos += 1;
-                        let right = self.parse_assignment()?;
-                        let val = self.get_var(&name) ^ right;
+                        let binop = match op {
+                            ArithToken::AddAssign => ArithToken::Plus,
+                            ArithToken::SubAssign => ArithToken::Minus,
+                            ArithToken::MulAssign => ArithToken::Star,
+                            ArithToken::DivAssign => ArithToken::Slash,
+                            ArithToken::ModAssign => ArithToken::Percent,
+                            ArithToken::ShlAssign => ArithToken::Shl,
+                            ArithToken::ShrAssign => ArithToken::Shr,
+                            ArithToken::AndAssign => ArithToken::BitAnd,
+                            ArithToken::OrAssign => ArithToken::BitOr,
+                            _ => ArithToken::BitXor,
+                        };
+                        let val =
+                            Self::apply_binop(&binop, self.get_var(&name), right, self.noeval)?
+                                .expect("compound assignments map to binary operators");
                         self.set_var(&name, val);
                         return Ok(val);
                     }
@@ -505,7 +459,16 @@ impl<'a> ArithParser<'a> {
 
     /// Apply a binary operator token to two operands. Returns None if the
     /// token is not a binary operator at this precedence level.
-    fn apply_binop(tok: &ArithToken, left: i64, right: i64) -> Result<Option<i64>, String> {
+    ///
+    /// Like dash, results wrap around in two's complement and shift counts
+    /// are taken modulo 64, so no operand makes the shell panic. Division by
+    /// zero is an error only on a branch that is evaluated (`noeval` off).
+    fn apply_binop(
+        tok: &ArithToken,
+        left: i64,
+        right: i64,
+        noeval: bool,
+    ) -> Result<Option<i64>, String> {
         Ok(Some(match tok {
             ArithToken::BitOr => left | right,
             ArithToken::BitXor => left ^ right,
@@ -552,23 +515,20 @@ impl<'a> ArithParser<'a> {
                     0
                 }
             }
-            ArithToken::Shl => left << right,
-            ArithToken::Shr => left >> right,
-            ArithToken::Plus => left + right,
-            ArithToken::Minus => left - right,
-            ArithToken::Star => left * right,
-            ArithToken::Slash => {
-                if right == 0 {
+            ArithToken::Shl => left.wrapping_shl(right as u32),
+            ArithToken::Shr => left.wrapping_shr(right as u32),
+            ArithToken::Plus => left.wrapping_add(right),
+            ArithToken::Minus => left.wrapping_sub(right),
+            ArithToken::Star => left.wrapping_mul(right),
+            ArithToken::Slash | ArithToken::Percent if right == 0 => {
+                if noeval {
+                    0
+                } else {
                     return Err("division by zero".into());
                 }
-                left / right
             }
-            ArithToken::Percent => {
-                if right == 0 {
-                    return Err("division by zero".into());
-                }
-                left % right
-            }
+            ArithToken::Slash => left.wrapping_div(right),
+            ArithToken::Percent => left.wrapping_rem(right),
             _ => return Ok(None),
         }))
     }
@@ -597,7 +557,7 @@ impl<'a> ArithParser<'a> {
         {
             self.pos += 1;
             let right = self.parse_binop(prec + 1)?;
-            left = Self::apply_binop(&tok, left, right)?.unwrap();
+            left = Self::apply_binop(&tok, left, right, self.noeval)?.unwrap();
         }
         Ok(left)
     }
@@ -610,7 +570,7 @@ impl<'a> ArithParser<'a> {
             }
             Some(&ArithToken::Minus) => {
                 self.pos += 1;
-                Ok(-self.parse_unary()?)
+                Ok(self.parse_unary()?.wrapping_neg())
             }
             Some(&ArithToken::Not) => {
                 self.pos += 1;

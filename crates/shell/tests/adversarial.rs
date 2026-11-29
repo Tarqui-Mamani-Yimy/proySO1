@@ -94,7 +94,6 @@ fn policy_path_command_deny_bypassed_by_non_normalized_paths() {
 }
 
 #[test]
-#[ignore = "finding: PS1 ending in backslash leaks internal EPSH_PROMPT_EOF heredoc delimiter"]
 fn ps1_trailing_backslash_leaks_synthetic_heredoc_delimiter() {
     let _guard = lock_pty();
     let dir = TempDir::new().unwrap();

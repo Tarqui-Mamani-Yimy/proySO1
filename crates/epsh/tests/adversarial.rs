@@ -303,17 +303,19 @@ fn printf_posix_edge_cases() {
 }
 
 #[test]
-#[ignore = "finding: Shell::expand_prompt with trailing backslash leaks internal EPSH_PROMPT_EOF delimiter"]
 fn expand_prompt_trailing_backslash_leaks_delimiter() {
     let mut shell = Shell::builder().env_clear().build();
-    let result = shell.expand_prompt(&ShellBytes::from("hello\\"));
-    if let Ok(expanded) = result {
-        assert!(
-            !expanded.to_string_lossy().contains("EPSH_PROMPT_EOF"),
-            "synthetic heredoc delimiter leaked into expanded prompt: {:?}",
-            expanded.to_string_lossy()
-        );
-    }
+    let expand = |shell: &mut Shell, text: &str| {
+        shell
+            .expand_prompt(&ShellBytes::from(text))
+            .map(|expanded| expanded.to_string_lossy().into_owned())
+            .map_err(|error| error.to_string())
+    };
+    // A lone trailing backslash stays literal, as do the other prompts.
+    assert_eq!(expand(&mut shell, "hello\\"), Ok("hello\\".to_owned()));
+    assert_eq!(expand(&mut shell, "a\\\\"), Ok("a\\".to_owned()));
+    assert_eq!(expand(&mut shell, "a\\\\\\"), Ok("a\\\\".to_owned()));
+    assert_eq!(expand(&mut shell, "x\\$y"), Ok("x$y".to_owned()));
 }
 
 #[test]

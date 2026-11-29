@@ -2156,6 +2156,12 @@ impl Shell {
         source.extend_from_slice(&delimiter);
         source.push(b'\n');
         source.extend_from_slice(text);
+        // A lone backslash at the very end escapes nothing in the prompt; it
+        // must not join the synthetic newline (and swallow the delimiter),
+        // so it is doubled into a literal backslash.
+        if text.iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 1 {
+            source.push(b'\\');
+        }
         source.push(b'\n');
         source.extend_from_slice(&delimiter);
         source.push(b'\n');

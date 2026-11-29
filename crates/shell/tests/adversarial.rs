@@ -83,6 +83,20 @@ fn policy_path_command_deny_bypassed_by_non_normalized_paths() {
     // A relative path resolves against the shell's directory, not the process's.
     let _ = run_line(&mut session, "P> ", "cd /usr");
     let relative = run_line(&mut session, "P> ", "../bin/echo BYPASS_RELATIVE");
+    // Every way the policy checks a command sees the normalized path.
+    let via_command = run_line(&mut session, "P> ", "command /bin/./echo BYPASS_COMMAND");
+    let via_eval = run_line(&mut session, "P> ", "eval '/usr/../bin/echo BYPASS_EVAL'");
+    let via_expansion = run_line(&mut session, "P> ", "c=/bin/./echo; $c BYPASS_EXPANSION");
+    for (what, out) in [
+        ("command", &via_command),
+        ("eval", &via_eval),
+        ("expansion", &via_expansion),
+    ] {
+        assert!(
+            out.contains("denied by policy"),
+            "{what} bypassed the rule: {out:?}"
+        );
+    }
     let allowed = run_line(&mut session, "P> ", "printf 'ALLOWED%s\\n' _OK");
     let _ = session.send_line("exit");
 

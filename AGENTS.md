@@ -36,7 +36,12 @@ When `SHELLUX_POLICY` is non-empty, the interactive REPL loads that policy file
 before the rc file; a missing, unreadable or invalid file prints one diagnostic
 (`shellux: policy FILE[:LINE]: ...`) and exits with status 2. One rule per line,
 `#` comments (a `#` starting a word, so `/tmp/a#b` keeps it) and blank lines ignored: exactly one `default allow|deny`;
-`allow|deny command NAME...` matches argv[0] or its basename; `allow|deny write
+`allow|deny command NAME...` matches argv[0] or its basename, and a path argv[0]
+(`//bin/rm`, `/bin/./rm`, `../bin/rm`) is also resolved against the shell's
+directory and lexically normalized before it is compared with absolute names
+(normalized too; symlinks are not followed, so on systems where `/bin` links to
+`/usr/bin` list both `/bin/X` and `/usr/bin/X`, and `cd` into a linked directory
+reaches the target's path); `allow|deny write
 GLOB...` matches the lexically normalized absolute target of `>`, `>|`, `>>` and
 `<>` with `epsh::glob::fnmatch`; a write pattern with an unclosed `[` is refused as invalid (write `\[` for a literal bracket). Command and write rules each use first match in
 file order, then the default. Denied commands print `NAME: denied by policy` and
@@ -85,8 +90,11 @@ Vaults group saved commands under a shortcut the user picks
 `$SHELLUX_VAULT`, else `$HOME/.shellux_vault` (relative paths resolve against
 the shell's current working directory); lines are trimmed, `[SHORTCUT] NAME`
 starts a vault (NAME defaults to SHORTCUT; a `[` followed by a blank is a command,
-so `[ -f x ] && ...` can be saved), `## TEXT` describes the next command, other `#`
-lines are comments and every other line is a command. Shortcuts are non-empty,
+so `[ -f x ] && ...` can be saved, and so is a line starting with `[[` or whose `]`
+is followed by more text, such as the glob `[ab]cmd`), exactly `## TEXT` describes
+the next command (an empty `##` keeps the text so far), other `#` lines (`###`
+included) are comments and every other line is a command; a UTF-8 BOM before the
+first line is ignored. Shortcuts are non-empty,
 use letters, digits and `_ - . , @ % +`, and may not start with `-` (empty `[]`
 or leading `-` headers are reported as invalid shortcuts). Typing a shortcut as
 an unquoted command word and pressing Tab lists only that vault's commands in
@@ -414,7 +422,8 @@ shell.set_redirect_open_handler(Box::new(|request| {
 // Optional: refuse commands before they run. Called with the expanded argv
 // of every simple command (before function/builtin/external dispatch and
 // before its redirections open, including the target of `exec CMD` and
-// `command CMD`) and again inside those builtins. Deny writes `<argv0>: denied by policy[: <reason>]` to the
+// `command CMD`) and again inside those builtins; during the call
+// epsh::eval::external_command_cwd() is the shell's working directory. Deny writes `<argv0>: denied by policy[: <reason>]` to the
 // shell's stderr route and yields 126. Also `ShellBuilder::command_policy`.
 shell.set_command_policy(Box::new(|argv| {
     if argv[0].as_bytes() == b"rm" {
@@ -718,6 +727,13 @@ the embedding contract and tests as authoritative, not the dependency's full
 parser capability.
 
 ## Known Limitations
+
+- Arithmetic wraps around in two's complement and shift counts are taken modulo
+  64, as in dash; `$((1 << 64))` is `1` and nothing overflows into a panic.
+  Function calls nest at most 1000 deep (`maximum function recursion depth (1000)
+  reached`, status 2, as in dash) and the parser refuses commands nested more
+  than 1000 levels with a syntax error, so runaway input never overflows the
+  stack (2000 levels fit an 8 MiB stack in a debug build).
 
 - Traps follow dash/POSIX timing: a trapped signal runs its action as soon as
   the current command completes (also inside builtin-only loops), with `$?`

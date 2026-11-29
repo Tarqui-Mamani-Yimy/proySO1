@@ -374,6 +374,10 @@ mod tests {
             b"/bin//echo",
             b"../bin/echo",
             b"../../../bin/echo",
+            b"///bin/echo",
+            b"/./bin/echo",
+            b"/../bin/echo",
+            b"/bin/../bin/./echo",
         ] {
             assert_eq!(
                 policy.command_action(argv0, cwd),
@@ -385,6 +389,18 @@ mod tests {
         assert_eq!(policy.command_action(b"/bin/echo2", cwd), Action::Allow);
         assert_eq!(policy.command_action(b"/usr/bin/echo", cwd), Action::Allow);
         assert_eq!(policy.command_action(b"bin/echo", cwd), Action::Allow);
+        // From `/`, relative spellings resolve to the rule's path as well.
+        for argv0 in [&b"bin/echo"[..], b"./bin/echo"] {
+            assert_eq!(policy.command_action(argv0, Path::new("/")), Action::Deny);
+        }
+        // Allow rules normalize the same way: `../bin/echo` from /usr is the
+        // allowed /bin/echo, and a path that normalizes elsewhere is not.
+        let allow = parse("default deny\nallow command /bin/echo\n").unwrap();
+        assert_eq!(allow.command_action(b"../bin/echo", cwd), Action::Allow);
+        assert_eq!(
+            allow.command_action(b"/bin/echo/../../bin/ls", cwd),
+            Action::Deny
+        );
         // A rule written with `.` or `//` is normalized too.
         let written = parse("default allow\ndeny command //opt/./tool\n").unwrap();
         assert_eq!(written.command_action(b"/opt/tool", cwd), Action::Deny);

@@ -1398,7 +1398,10 @@ fn parse_dollar(chars: &[char], i: &mut usize, in_dquote: bool) -> Option<WordPa
                         content.push(chars[*i]);
                         *i += 1;
                     } else if chars[*i] == ')' {
-                        depth -= 1;
+                        // A lone `)` at the outer level (`$((echo x) )`) never
+                        // closes the expansion; the arithmetic then fails at
+                        // run time instead of the count wrapping below zero.
+                        depth = depth.saturating_sub(1);
                         content.push(chars[*i]);
                         *i += 1;
                     } else {

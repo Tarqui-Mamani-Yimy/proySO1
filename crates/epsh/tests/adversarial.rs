@@ -610,3 +610,35 @@ fn expand_prompt_blocks_nested_cmdsubst_backtick_and_arith() {
         "prompt expansion executed a command and created sentinel file"
     );
 }
+
+#[test]
+fn arith_expansion_closed_by_a_lone_paren_is_a_syntax_error_not_a_panic() {
+    // dash: "Syntax error: Missing '))'" (or end of file unexpected), status 2.
+    for script in [
+        &b"echo $((echo x) )\n"[..],
+        b"echo \"$((echo x) )\"\n",
+        b"echo $((1+2) )\n",
+        b"x=$(echo $((echo y) )); echo \"[$x]\"\n",
+        b"cat <<E\n$((echo x) )\nE\n",
+    ] {
+        let dash = run_shell_stdin(DASH, script);
+        let epsh = run_shell_stdin(epsh_bin(), script);
+        let stderr = String::from_utf8_lossy(&epsh.stderr);
+        assert!(
+            !stderr.contains("panicked"),
+            "epsh panicked on {:?}: {stderr}",
+            String::from_utf8_lossy(script)
+        );
+        assert_eq!(
+            (epsh.status, epsh.stdout.is_empty()),
+            (dash.status, dash.stdout.is_empty()),
+            "status/stdout diverged from dash on {:?}: dash {:?}, epsh {:?} {stderr}",
+            String::from_utf8_lossy(script),
+            String::from_utf8_lossy(&dash.stdout),
+            String::from_utf8_lossy(&epsh.stdout),
+        );
+    }
+    // Well-formed arithmetic and nested parentheses still work.
+    assert_matches_dash(b"echo $((1+2)) $(( (1+2)*3 )) $(( ((4)) ))\n");
+    assert_matches_dash(b"echo $( (echo x) ) $( (echo y))\n");
+}

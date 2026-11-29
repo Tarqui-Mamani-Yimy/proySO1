@@ -1102,6 +1102,9 @@ impl Lexer {
                     let inner_parts = crate::parser::parse_word_parts(&content);
                     return Ok(WordPart::Arith(inner_parts));
                 }
+                // `$((echo x) )`: a lone `)` closes the outer parenthesis
+                // without the second one, which dash reports as Missing '))'.
+                Some(')') if depth == 1 => return Err(missing_arith_close(span)),
                 Some(')') => {
                     depth -= 1;
                     content.push(')');
@@ -1319,6 +1322,7 @@ impl Lexer {
                     self.advance();
                     return Ok(());
                 }
+                Some(')') if depth == 1 => return Err(missing_arith_close(span)),
                 Some(')') => {
                     depth -= 1;
                     word.push(')');
@@ -1592,6 +1596,14 @@ pub fn parts_have_quoting(parts: &[WordPart]) -> bool {
         }
     }
     false
+}
+
+/// `$((` closed by a single `)`: a syntax error, as dash reports it.
+fn missing_arith_close(span: Span) -> ShellError {
+    ShellError::Syntax {
+        msg: "missing '))' to close $((".into(),
+        span,
+    }
 }
 
 #[cfg(test)]

@@ -172,7 +172,20 @@ crates/shell/
   tests/repl.rs   PTY end-to-end interactive tests (rexpect)
   tests/cli.rs    Non-interactive CLI compatibility tests
 crates/terminal/
-  src/main.rs     nulix window/event loop, per-pane PTYs/models, input routing, and GPU renderer
+  src/main.rs     nulix window state (`TerminalWindow`) and its frame `draw()`; `main()`
+  src/cli.rs      `nulix` arguments (`up`, `down`, `--session`), in-place UI switch, window startup kinds
+  src/startup.rs  GPU/font setup, first tab, pane PTY creation and the resize layout pass
+  src/events.rs   winit event loop (`ApplicationHandler`): window events, wakeups, control, timers
+  src/tabs.rs     Pane and tab management: focus, split, close, tabs, window title
+  src/input.rs    PTY writes, mouse selection, clipboard, block shortcuts, up-chrome clicks
+  src/keys.rs     winit key translation and the pane, tab, block and sidebar shortcuts
+  src/output.rs   PTY output applied to local pane models; kitty graphics decode completion
+  src/control_requests.rs Control socket requests run on the window (`nulixctl`, `nulix up`)
+  src/pane.rs     Local pane (PTY, model, graphics) and pixel/cell hit helpers
+  src/remote_client.rs `nulix --session` client state and server event handling
+  src/gpu.rs      GPU state, textures, quads, overlay rects, shaped text, F1 help drawing
+  src/tab_bar.rs  Classic-mode tab bar geometry and drawing
+  src/sidebar_state.rs Sidebar probes (agents, branches, vaults), toggle and clicks
   src/glyph_cache.rs Content-keyed, LRU-bounded cache of shaped text buffers shared by all panes
   src/lib.rs      Public term-core re-exports, shell selection, and surface helpers
   src/chrome.rs   Window chrome: classic/up bar geometry, up tab bar and hint bar layout

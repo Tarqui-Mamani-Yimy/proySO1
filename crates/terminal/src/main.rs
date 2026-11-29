@@ -397,6 +397,9 @@ struct GpuState {
     image_bind_group_layout: wgpu::BindGroupLayout,
     image_sampler: wgpu::Sampler,
     textures: BTreeMap<(PaneId, u32), ImageTexture>,
+    /// Sidebar agent logos, scaled to their pixel size (rebuilt when it changes).
+    logo_textures: BTreeMap<(sidebar::AgentKind, u32), ImageTexture>,
+    logo_vertex_buffer: Option<(wgpu::Buffer, usize)>,
     vertices: Vec<RectVertex>,
     vertex_buffer: wgpu::Buffer,
     vertex_buffer_capacity_bytes: usize,
@@ -628,11 +631,18 @@ fn upload_image_texture(
     {
         return false;
     }
+    let texture = rgba_texture(gpu, image.width, image.height, &image.rgba);
+    gpu.textures.insert((pane, id), texture);
+    true
+}
+
+/// A sampled sRGB texture holding `rgba` (straight alpha, `width` x `height`).
+fn rgba_texture(gpu: &GpuState, width: u32, height: u32, rgba: &[u8]) -> ImageTexture {
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("kitty decoded RGBA image"),
+        label: Some("decoded RGBA image"),
         size: wgpu::Extent3d {
-            width: image.width,
-            height: image.height,
+            width,
+            height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -649,21 +659,21 @@ fn upload_image_texture(
             origin: wgpu::Origin3d::ZERO,
             aspect: wgpu::TextureAspect::All,
         },
-        &image.rgba,
+        rgba,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(image.width * 4),
-            rows_per_image: Some(image.height),
+            bytes_per_row: Some(width * 4),
+            rows_per_image: Some(height),
         },
         wgpu::Extent3d {
-            width: image.width,
-            height: image.height,
+            width,
+            height,
             depth_or_array_layers: 1,
         },
     );
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("kitty image bind group"),
+        label: Some("image bind group"),
         layout: &gpu.image_bind_group_layout,
         entries: &[
             wgpu::BindGroupEntry {
@@ -676,14 +686,72 @@ fn upload_image_texture(
             },
         ],
     });
-    gpu.textures.insert(
-        (pane, id),
-        ImageTexture {
-            _texture: texture,
-            bind_group,
-        },
-    );
-    true
+    ImageTexture {
+        _texture: texture,
+        bind_group,
+    }
+}
+
+/// Makes sure every sidebar logo has a texture at its drawn size, then
+/// writes their quads into the logo vertex buffer; returns the draws.
+fn prepare_logo_draws(
+    gpu: &mut GpuState,
+    icons: &[sidebar::OverlayIcon],
+) -> Vec<(sidebar::AgentKind, u32, u32)> {
+    let (width, height) = (gpu.config.width as f32, gpu.config.height as f32);
+    let mut vertices = Vec::new();
+    let mut draws = Vec::new();
+    for icon in icons {
+        let size = icon.size as u32;
+        let key = (icon.kind, size);
+        if !gpu.logo_textures.contains_key(&key) {
+            let Some(rgba) = sidebar::logo_rgba(icon.kind, size) else {
+                continue;
+            };
+            // Only the current size of each logo is kept.
+            gpu.logo_textures.retain(|(kind, _), _| *kind != icon.kind);
+            let texture = rgba_texture(gpu, size, size, &rgba);
+            gpu.logo_textures.insert(key, texture);
+        }
+        let start = vertices.len() as u32;
+        append_image_quad_vertices(
+            &mut vertices,
+            nulix::renderer::ImageQuad {
+                destination: nulix::renderer::PixelRect {
+                    x: icon.x,
+                    y: icon.y,
+                    width: icon.size,
+                    height: icon.size,
+                },
+                uv: [0.0, 0.0, 1.0, 1.0],
+            },
+            width,
+            height,
+        );
+        draws.push((icon.kind, size, start));
+    }
+    let required = vertices.len() * std::mem::size_of::<ImageVertex>();
+    if required == 0 {
+        return Vec::new();
+    }
+    if gpu
+        .logo_vertex_buffer
+        .as_ref()
+        .is_none_or(|(_, capacity)| *capacity < required)
+    {
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sidebar logo vertex buffer"),
+            size: required as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.logo_vertex_buffer = Some((buffer, required));
+    }
+    if let Some((buffer, _)) = &gpu.logo_vertex_buffer {
+        gpu.queue
+            .write_buffer(buffer, 0, bytemuck::cast_slice(&vertices));
+    }
+    draws
 }
 
 fn append_image_quad_vertices(
@@ -1720,6 +1788,8 @@ impl TerminalWindow {
             image_bind_group_layout,
             image_sampler,
             textures: BTreeMap::new(),
+            logo_textures: BTreeMap::new(),
+            logo_vertex_buffer: None,
             vertices: Vec::new(),
             vertex_buffer,
             vertex_buffer_capacity_bytes,
@@ -3609,6 +3679,7 @@ impl TerminalWindow {
         };
         chrome_rects.extend(sidebar_layout.rects);
         chrome_texts.extend(sidebar_layout.texts);
+        let logo_draws = prepare_logo_draws(gpu, &sidebar_layout.icons);
         if !chrome_rects.is_empty() || !chrome_texts.is_empty() {
             gpu.vertices.clear();
             for rect in &chrome_rects {
@@ -3665,6 +3736,18 @@ impl TerminalWindow {
                 pass.set_pipeline(&gpu.rect_pipeline);
                 pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
                 pass.draw(0..gpu.vertices.len() as u32, 0..1);
+                if let Some((buffer, _)) = &gpu.logo_vertex_buffer
+                    && !logo_draws.is_empty()
+                {
+                    pass.set_pipeline(&gpu.image_pipeline);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    for (kind, size, start) in &logo_draws {
+                        if let Some(texture) = gpu.logo_textures.get(&(*kind, *size)) {
+                            pass.set_bind_group(0, &texture.bind_group, &[]);
+                            pass.draw(*start..*start + 6, 0..1);
+                        }
+                    }
+                }
                 gpu.text_renderer
                     .render(&gpu.atlas, &gpu.viewport, &mut pass)
                     .map_err(|error| format!("could not render tab labels: {error}"))?;

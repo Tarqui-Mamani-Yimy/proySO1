@@ -264,8 +264,9 @@ pane's cwd (from `.git/HEAD`, following `gitdir:` files; 7 hex digits when
 detached) and the selected one highlighted; clicking selects it and `+ nuevo
 espacio` opens a tab. AGENTES lists coding agents running in any pane, found by
 process name (`claude`, `agy`, `codex`, `gemini`, `opencode`) among the
-processes of that pane's session, each with a coloured badge (nulix's own marks
-`✳ ▲ ◎ ✦ ◇`, not vendor logos) and its space; clicking one focuses its tab and
+processes of that pane's session, each with the tool's logo (128 px PNGs in
+`crates/terminal/assets/agents`, averaged down to one text line and uploaded as
+a texture once per size) and its space; clicking one focuses its tab and
 pane; with none it reads `ninguno abierto`. VAULTS lists shellux's vaults
 (parsed by the shared `crates/vault` crate from `$SHELLUX_VAULT` or
 `$HOME/.shellux_vault` as seen by nulix) as foldable rows `▸ SHORTCUT NAME` with

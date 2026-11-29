@@ -1,5 +1,5 @@
 //! Left sidebar of `nulix up`: spaces (one per tab, with its git branch),
-//! coding agents running in any pane (each with a drawn badge), and the
+//! coding agents running in any pane (each with its logo), and the
 //! saved vaults of shellux (`odd/tasks/nulix-sidebar.md`).
 //!
 //! Layout is pure so it can be unit tested without a GPU: [`layout`] returns
@@ -25,8 +25,6 @@ pub const ROW_SCALE: f32 = 1.5;
 const PAD_X: f32 = 12.0;
 /// Space above the first section and below the hide row.
 const PAD_Y: f32 = 8.0;
-/// Text colour of a badge mark, drawn on the agent's colour.
-const BADGE_TEXT: [u8; 3] = [0x14, 0x16, 0x1C];
 /// Git branch colour of the active space.
 const BRANCH: [u8; 3] = [0xC3, 0x9F, 0xEE];
 
@@ -73,27 +71,78 @@ impl AgentKind {
         }
     }
 
-    /// The mark drawn inside the badge: nulix's own symbol, not vendor artwork.
-    pub fn mark(self) -> &'static str {
-        match self {
-            Self::Claude => "✳",
-            Self::Agy => "▲",
-            Self::Codex => "◎",
-            Self::Gemini => "✦",
-            Self::OpenCode => "◇",
-        }
-    }
+    #[cfg(test)]
+    pub const ALL: [Self; 5] = [
+        Self::Claude,
+        Self::Agy,
+        Self::Codex,
+        Self::Gemini,
+        Self::OpenCode,
+    ];
 
-    /// Badge fill, in the tool's own colour family.
-    pub fn color(self) -> [u8; 3] {
+    /// The tool's logo, a 128x128 RGBA PNG (`assets/agents`, see its NOTICE).
+    fn logo_png(self) -> &'static [u8] {
         match self {
-            Self::Claude => [0xD9, 0x77, 0x57],
-            Self::Agy => [0x5B, 0x95, 0xF5],
-            Self::Codex => [0x3F, 0xC1, 0x9C],
-            Self::Gemini => [0x9B, 0x83, 0xF2],
-            Self::OpenCode => [0xF2, 0xB0, 0x4C],
+            Self::Claude => include_bytes!("../assets/agents/claude.png"),
+            Self::Agy => include_bytes!("../assets/agents/agy.png"),
+            Self::Codex => include_bytes!("../assets/agents/codex.png"),
+            Self::Gemini => include_bytes!("../assets/agents/gemini.png"),
+            Self::OpenCode => include_bytes!("../assets/agents/opencode.png"),
         }
     }
+}
+
+/// The logo of `kind` as `size`x`size` straight-alpha RGBA, averaged down
+/// from the embedded PNG so it stays smooth at any font size.
+pub fn logo_rgba(kind: AgentKind, size: u32) -> Option<Vec<u8>> {
+    if size == 0 {
+        return None;
+    }
+    let mut reader = png::Decoder::new(std::io::Cursor::new(kind.logo_png()))
+        .read_info()
+        .ok()?;
+    let mut buffer = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buffer).ok()?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    let (sw, sh) = (info.width as usize, info.height as usize);
+    let size = size as usize;
+    let mut out = vec![0; size * size * 4];
+    for y in 0..size {
+        let (y0, y1) = (y * sh / size, ((y + 1) * sh / size).max(y * sh / size + 1));
+        for x in 0..size {
+            let (x0, x1) = (x * sw / size, ((x + 1) * sw / size).max(x * sw / size + 1));
+            // Premultiplied box filter, so transparent pixels add no dark fringe.
+            let mut sum = [0u64; 4];
+            for sy in y0..y1.min(sh) {
+                for sx in x0..x1.min(sw) {
+                    let p = &buffer[(sy * sw + sx) * 4..][..4];
+                    let a = p[3] as u64;
+                    for c in 0..3 {
+                        sum[c] += p[c] as u64 * a;
+                    }
+                    sum[3] += a;
+                }
+            }
+            let count = ((y1.min(sh) - y0) * (x1.min(sw) - x0)).max(1) as u64;
+            let o = &mut out[(y * size + x) * 4..][..4];
+            for c in 0..3 {
+                o[c] = sum[c].checked_div(sum[3]).unwrap_or(0) as u8;
+            }
+            o[3] = (sum[3] / count) as u8;
+        }
+    }
+    Some(out)
+}
+
+/// An agent logo drawn as a `size`-pixel square at (`x`, `y`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverlayIcon {
+    pub kind: AgentKind,
+    pub x: f32,
+    pub y: f32,
+    pub size: f32,
 }
 
 /// One space (a tab): its label, git branch and whether it is selected.
@@ -160,6 +209,7 @@ pub struct Sidebar<'a> {
 pub struct SidebarLayout {
     pub rects: Vec<OverlayRect>,
     pub texts: Vec<OverlayText>,
+    pub icons: Vec<OverlayIcon>,
     pub hits: Vec<(f32, f32, SidebarHit)>,
 }
 
@@ -315,14 +365,15 @@ impl Painter<'_> {
         }
         for agent in self.view.agents {
             let Some(top) = self.next_row() else { return };
-            // A square badge, one text line tall, centred in the row.
+            // The logo, one text line square, centred in the row.
             let size = self.line.min(self.row - 2.0).max(1.0).floor();
-            let y0 = top + ((self.row - size) / 2.0).floor();
-            let badge_w = (2.0 * self.cw).max(size);
-            self.rect(PAD_X, y0, PAD_X + badge_w, y0 + size, agent.kind.color());
-            let mark_left = PAD_X + ((badge_w - self.cw) / 2.0).floor();
-            self.text(mark_left, top, agent.kind.mark(), BADGE_TEXT);
-            let left = PAD_X + badge_w + self.cw;
+            self.out.icons.push(OverlayIcon {
+                kind: agent.kind,
+                x: PAD_X,
+                y: top + ((self.row - size) / 2.0).floor(),
+                size,
+            });
+            let left = PAD_X + (2.0 * self.cw).max(size) + self.cw;
             let end = self.text(left, top, agent.kind.name(), TEXT);
             self.text(end, top, &format!(" · {}", agent.space), MUTED);
             self.out.hits.push((
@@ -653,7 +704,20 @@ mod tests {
     }
 
     #[test]
-    fn agents_show_badges_or_a_quiet_empty_line() {
+    fn every_agent_logo_decodes_and_scales_to_the_icon_size() {
+        for kind in AgentKind::ALL {
+            let rgba = logo_rgba(kind, 20).unwrap();
+            assert_eq!(rgba.len(), 20 * 20 * 4, "{kind:?}");
+            let alpha = |x: usize, y: usize| rgba[(y * 20 + x) * 4 + 3];
+            // Corners are transparent and the logo covers part of the square.
+            assert_eq!(alpha(0, 0), 0, "{kind:?}");
+            assert!(rgba.chunks(4).any(|p| p[3] > 200), "{kind:?}");
+        }
+        assert_eq!(logo_rgba(AgentKind::Claude, 0), None);
+    }
+
+    #[test]
+    fn agents_show_logos_or_a_quiet_empty_line() {
         let none = layout(&view(&[], &[], &[]));
         assert!(texts(&none).contains(&"ninguno abierto"));
         let agents = [Agent {
@@ -664,13 +728,15 @@ mod tests {
         }];
         let out = layout(&view(&[], &agents, &[]));
         let t = texts(&out);
-        assert!(t.contains(&"✳") && t.contains(&"Claude") && t.contains(&" · so1Shell"));
-        assert!(
-            out.rects
-                .iter()
-                .any(|r| r.color == AgentKind::Claude.color())
-        );
+        assert!(t.contains(&"Claude") && t.contains(&" · so1Shell"));
+        // The logo is an image, one text line square, left of the name.
         let claude = out.texts.iter().find(|t| t.text == "Claude").unwrap();
+        assert_eq!(out.icons.len(), 1);
+        let icon = out.icons[0];
+        assert_eq!(icon.kind, AgentKind::Claude);
+        assert_eq!(icon.size, 20.0);
+        assert!(icon.x + icon.size < claude.left);
+        assert!(icon.y >= claude.top - 1.0 && icon.y + icon.size <= claude.top + 30.0);
         assert_eq!(
             hit(&out, claude.top),
             Some(SidebarHit::Agent {

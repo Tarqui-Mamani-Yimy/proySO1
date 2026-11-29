@@ -1383,6 +1383,7 @@ dependencies = [
  "glyphon",
  "libc",
  "nulix-core",
+ "png",
  "pollster",
  "portable-pty",
  "serde_json",

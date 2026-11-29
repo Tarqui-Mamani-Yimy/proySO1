@@ -744,6 +744,21 @@ parser capability.
 - A background simple command (`cmd &`) forks a subshell that runs `cmd` as its
   child, so `$!` names the subshell; `kill $!` does not reach `cmd` (dash execs it)
 - `~user` expansion requires getpwnam (not available stdlib-only)
+- Behaviour aligned with dash by the adversarial fixes (`odd/tasks/adversarial-fixes-2.md`):
+  arithmetic reads literals and variables as C numbers (`0x` hex, leading-`0`
+  octal, surrounding blanks allowed; `$((08))` and non-numbers are errors);
+  `$(...)` may contain a `case` pattern or a here-document with `)`; prefix
+  assignments persist before special builtins and last only for the call before
+  regular and embedder builtins; `read` drops one trailing delimiter from the last
+  field; `test` follows the POSIX 0-4 argument rules and rejects overflowing
+  integers; a failing special builtin (`shift` past `$#`, changing a readonly
+  variable) aborts a non-interactive shell while `eval_repl_line` recovers with
+  status 2; the EXIT trap sees the exit status and `exit N` inside it sets it;
+  `printf` takes hex/octal/`'c` operands, `*` widths and stops at `\c`; a command
+  of only redirections opens its targets through the redirect-open handler, so
+  `> file` is created and policy write rules apply to it. Still different from
+  dash: a backslash-escaped IFS character in `read` input still splits, and
+  `[ "(" "(" ")" ")" ]` returns 0 (dash 1).
 
 ## What's Not Implemented (by design)
 

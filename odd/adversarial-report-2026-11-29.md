@@ -6,9 +6,9 @@
 
 ## Status (2026-11-29)
 
-Fixed on `fix/adversarial-findings` (`odd/tasks/adversarial-fixes.md`): F-01..F-06,
-F-13, F-14, F-23, F-25..F-33. Still open, pinned as ignored tests: F-07..F-12,
-F-15..F-22, F-24, F-34..F-43.
+All 43 findings are fixed on `fix/adversarial-findings`: F-01..F-06, F-13, F-14,
+F-23, F-25..F-33 (`odd/tasks/adversarial-fixes.md`) and the rest
+(`odd/tasks/adversarial-fixes-2.md`). No adversarial test is ignored any more.
 
 ## Findings
 

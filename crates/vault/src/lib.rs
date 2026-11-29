@@ -82,14 +82,24 @@ pub fn parse(text: &str) -> (Vaults, Vec<Diagnostic>) {
     let mut state = ParseState::BeforeAny;
     let mut description: Option<String> = None;
     let mut description_lines: Vec<usize> = Vec::new();
+    // A UTF-8 byte order mark (some editors write one) is not part of line 1.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for (index, raw) in text.lines().enumerate() {
         let line = index + 1;
         let text = raw.trim();
         if text.is_empty() {
             continue;
         }
-        if let Some(rest) = text.strip_prefix("##") {
-            description = Some(rest.trim().to_owned()).filter(|rest| !rest.is_empty());
+        // Exactly `##` describes the next command; `###...` is a comment. An
+        // empty `##` keeps the text so far but still belongs to the command.
+        if let Some(rest) = text
+            .strip_prefix("##")
+            .filter(|rest| !rest.starts_with('#'))
+        {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                description = Some(rest.to_owned());
+            }
             description_lines.push(line);
             continue;
         }
@@ -146,14 +156,28 @@ pub fn parse(text: &str) -> (Vaults, Vec<Diagnostic>) {
 }
 
 /// `[SHORTCUT] NAME`: `None` when the line is a command, `Err` for a bad header.
+///
+/// Lines that start like shell commands are commands: `[ ` (the `test`
+/// builtin), `[[`, and a `]` followed by more text (a glob such as `[ab]cmd`).
 pub fn vault_header(text: &str) -> Option<Result<(&str, &str), String>> {
     let rest = text.strip_prefix('[')?;
-    if rest.chars().next().is_none_or(char::is_whitespace) {
+    if rest
+        .chars()
+        .next()
+        .is_none_or(|ch| ch.is_whitespace() || ch == '[')
+    {
         return None;
     }
     let Some(close) = rest.find(']') else {
         return Some(Err(String::from("unclosed [ in vault header")));
     };
+    if rest[close + 1..]
+        .chars()
+        .next()
+        .is_some_and(|ch| !ch.is_whitespace())
+    {
+        return None;
+    }
     let shortcut = &rest[..close];
     if !is_valid_shortcut(shortcut) {
         return Some(Err(format!("invalid shortcut: {shortcut}")));

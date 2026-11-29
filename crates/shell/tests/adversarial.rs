@@ -114,7 +114,6 @@ fn ps1_trailing_backslash_leaks_synthetic_heredoc_delimiter() {
 }
 
 #[test]
-#[ignore = "finding: vt rm deletes ### comment lines above a command because vault parser treats them as ## descriptions"]
 fn vt_rm_deletes_triple_hash_comment_line() {
     let _guard = lock_pty();
     let dir = TempDir::new().unwrap();

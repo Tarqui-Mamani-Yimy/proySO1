@@ -10,7 +10,6 @@ use shellux_vault::{default_path, is_valid_shortcut, parse, vault_header};
 // ============================================================================
 
 #[test]
-#[ignore = "finding: ### comment lines are misparsed as ## descriptions instead of comments"]
 fn triple_hash_comment_misparsed_as_description() {
     let input = "[gt] Git\n### section divider\ngit status\n";
     let (vaults, diagnostics) = parse(input);
@@ -30,7 +29,6 @@ fn triple_hash_comment_misparsed_as_description() {
 }
 
 #[test]
-#[ignore = "finding: [[ ... ]] command is misparsed as an invalid header and drops rest of vault"]
 fn double_bracket_command_aborts_rest_of_vault() {
     let input = "[gt] Git\ngit status\n[[ -d .git ]] && git pull\ngit push\n";
     let (vaults, diagnostics) = parse(input);
@@ -44,7 +42,6 @@ fn double_bracket_command_aborts_rest_of_vault() {
 }
 
 #[test]
-#[ignore = "finding: UTF-8 BOM on line 1 breaks the first vault header"]
 fn utf8_bom_breaks_first_vault_header() {
     let input = "\u{feff}[gt] Git\ngit status\n";
     let (vaults, diagnostics) = parse(input);
@@ -60,7 +57,6 @@ fn utf8_bom_breaks_first_vault_header() {
 }
 
 #[test]
-#[ignore = "finding: empty ## line erases prior description while retaining its line in description_lines"]
 fn empty_double_hash_wipes_previous_description_while_keeping_line() {
     let input = "[gt] Git\n## real description\n##\ngit status\n";
     let (vaults, diagnostics) = parse(input);
@@ -78,7 +74,6 @@ fn empty_double_hash_wipes_previous_description_while_keeping_line() {
 }
 
 #[test]
-#[ignore = "finding: bracket glob command [ab]cmd (no space after ]) is parsed as a new vault header"]
 fn glob_command_starting_with_bracket_hijacks_as_vault_header() {
     let input = "[gt] Git\n[ab]cmd --flag\n";
     let (vaults, diagnostics) = parse(input);

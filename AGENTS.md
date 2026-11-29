@@ -172,7 +172,8 @@ crates/shell/
   tests/repl.rs   PTY end-to-end interactive tests (rexpect)
   tests/cli.rs    Non-interactive CLI compatibility tests
 crates/terminal/
-  src/main.rs     nulix window state (`TerminalWindow`) and its frame `draw()`; `main()`
+  src/main.rs     nulix window state (`TerminalWindow`), redraw requests and `main()`
+  src/draw.rs     One frame: per-pane cards, cells, decorations, text and kitty images; dividers, chrome, help
   src/cli.rs      `nulix` arguments (`up`, `down`, `--session`), in-place UI switch, window startup kinds
   src/startup.rs  GPU/font setup, first tab, pane PTY creation and the resize layout pass
   src/events.rs   winit event loop (`ApplicationHandler`): window events, wakeups, control, timers

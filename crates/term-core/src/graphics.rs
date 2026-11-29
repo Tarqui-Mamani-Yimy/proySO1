@@ -508,7 +508,6 @@ impl GraphicsProtocol {
             Ok(_) => return Ingest::Reply(reply(&ctx, Err(GraphicsError::too_large()))),
             Err(_) => return Ingest::Reply(reply(&ctx, Err(GraphicsError::decode()))),
         };
-        self.decoding = true;
         let placement = if action == "T" {
             match placement_options(&metadata) {
                 Ok(options) => Some(options),
@@ -517,6 +516,9 @@ impl GraphicsProtocol {
         } else {
             None
         };
+        // Set only once a decode job is really handed out: every earlier
+        // return replies directly and `finish_decode` would never run.
+        self.decoding = true;
         Ingest::Decode(DecodeJob {
             payload: decoded,
             control: metadata,

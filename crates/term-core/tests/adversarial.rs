@@ -21,7 +21,6 @@ use nulix_core::renderer::{WheelAccumulator, next_vertex_buffer_capacity_bytes, 
 // ============================================================================
 
 #[test]
-#[ignore = "finding: invalid placement option on a=T leaves self.decoding=true permanently (EBUSY lockup)"]
 fn graphics_invalid_placement_on_transmit_display_permanently_locks_decoding() {
     let mut proto = GraphicsProtocol::new(GraphicsFilePolicy::default());
     // Valid 1x1 RGBA (4 zero bytes = "AAAAAA=="), but invalid C=2 placement option.

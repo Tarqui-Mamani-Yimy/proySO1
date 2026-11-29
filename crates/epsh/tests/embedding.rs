@@ -1391,6 +1391,56 @@ mod redirect_open_handler {
     }
 
     #[test]
+    fn redirections_without_a_command_reach_the_provider() {
+        if isolated_test("redirect_open_handler::redirections_without_a_command_reach_the_provider")
+        {
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let opened = dir.path().join("provided");
+        let requests = Requests::default();
+        let stderr = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let mut shell = Shell::builder()
+            .cwd(dir.path().to_path_buf())
+            .stderr_sink(stderr.clone())
+            .redirect_open_handler(recording_provider(
+                requests.clone(),
+                opened.clone(),
+                Some("refused"),
+            ))
+            .build();
+        // `63>a` and `A=1 64>>b` open their targets like dash, and close them.
+        let status = shell.run_program(&parse("63>a; A=1 64>>b; 65>default"));
+        assert_eq!(status.code(), 0);
+        assert_eq!(shell.get_var("A"), Some("1"));
+        assert!(opened.exists());
+        assert!(dir.path().join("default").exists());
+        for fd in [63, 64, 65] {
+            assert!(
+                !descriptor_is_open(fd),
+                "fd {fd} leaked after the redirection"
+            );
+        }
+        // A refused open (a policy's denied write) fails like any redirection,
+        // and its assignment does not apply.
+        let status = shell.run_program(&parse("B=1 66>refused"));
+        assert_ne!(status.code(), 0);
+        assert_eq!(shell.get_var("B"), None);
+        let message = String::from_utf8(stderr.lock().unwrap().clone()).unwrap();
+        assert!(message.contains("refused: provider refused"), "{message}");
+        let expect = |name: &str, mode, fd| (dir.path().join(name), mode, fd);
+        assert_eq!(
+            *requests.lock().unwrap(),
+            vec![
+                expect("a", RedirectOpenMode::Truncate, 63),
+                expect("b", RedirectOpenMode::Append, 64),
+                expect("default", RedirectOpenMode::Truncate, 65),
+                expect("refused", RedirectOpenMode::Truncate, 66),
+            ]
+        );
+    }
+
+    #[test]
     fn provider_error_restores_earlier_redirections() {
         if isolated_test("redirect_open_handler::provider_error_restores_earlier_redirections") {
             return;
@@ -1506,6 +1556,22 @@ mod repl_errors {
     }
 
     #[test]
+    fn exit_trap_sees_and_can_replace_the_session_status() {
+        let (mut shell, output, _) = captured_shell();
+        continued(&mut shell, "trap 'echo S=$?; exit 9' EXIT; false", 1);
+        assert_eq!(shell.finish_repl().code(), 9);
+        assert_eq!(*output.lock().unwrap(), b"S=1\n");
+
+        let (mut shell, output, _) = captured_shell();
+        continued(&mut shell, "trap 'echo S=$?' EXIT", 0);
+        assert_eq!(
+            shell.eval_repl_line("exit 7"),
+            ControlFlow::Break(ExitStatus::from(7))
+        );
+        assert_eq!(*output.lock().unwrap(), b"S=7\n");
+    }
+
+    #[test]
     fn builtin_errors_recover_but_explicit_exit_does_not() {
         let dir = tempdir().unwrap();
         for source in [
@@ -1515,6 +1581,16 @@ mod repl_errors {
             "continue 0",
             ".",
             ". ./missing-script",
+            // Special-builtin and readonly errors abort only a
+            // non-interactive shell; the REPL recovers with status 2.
+            "set -- a b; shift 5",
+            "shift abc",
+            "readonly R=1; unset R",
+            "readonly R=1; for R in a b; do echo $R; done",
+            "readonly R=1; readonly R=2",
+            "readonly R=1; export R=2",
+            "readonly R=1; R=2 true",
+            "readonly R=1; R=2 eval :",
         ] {
             let (mut shell, output, errors) = captured_shell();
             shell.set_cwd(dir.path().to_path_buf());

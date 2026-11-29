@@ -710,7 +710,7 @@ fn is_special_param(name: &str) -> bool {
 
 /// Field splitting based on IFS.
 /// Uses posh-style state machine: Init → Word / IfsWs / IfsNws
-fn field_split(fragments: &[ExpandedWord], ifs: &str) -> Vec<String> {
+pub(crate) fn field_split(fragments: &[ExpandedWord], ifs: &str) -> Vec<String> {
     if fragments.is_empty() {
         return Vec::new();
     }
@@ -746,6 +746,7 @@ fn field_split(fragments: &[ExpandedWord], ifs: &str) -> Vec<String> {
 
             if ifs_ws.contains(&ch) {
                 // IFS whitespace: skip consecutive whitespace, then emit field
+                let ended_field = have_field;
                 if have_field {
                     fields.push(std::mem::take(&mut current));
                     have_field = false;
@@ -755,6 +756,11 @@ fn field_split(fragments: &[ExpandedWord], ifs: &str) -> Vec<String> {
                 }
                 // Check for non-ws IFS delimiter after whitespace
                 if i < chars.len() && ifs_nws.contains(&chars[i]) {
+                    // Leading whitespace is ignored, so ` :a` delimits an
+                    // empty field before `a`, while `a :b` is one delimiter.
+                    if !ended_field {
+                        fields.push(String::new());
+                    }
                     i += 1;
                     // Skip trailing ws after nws delimiter
                     while i < chars.len() && ifs_ws.contains(&chars[i]) {
@@ -787,6 +793,58 @@ fn field_split(fragments: &[ExpandedWord], ifs: &str) -> Vec<String> {
     }
 
     fields
+}
+
+/// Split a line read by the `read` builtin into one value per variable, as
+/// dash does: leading IFS whitespace is skipped, each variable but the last
+/// takes one field and its delimiter (whitespace, a non-whitespace IFS
+/// character, or both), and the last takes the rest. When the rest is a
+/// single field it is that field, so one trailing delimiter is dropped
+/// (`a:b:` gives `a` and `b`); otherwise it is kept as typed, less trailing
+/// IFS whitespace (`a:b::` gives `a` and `b::`).
+pub(crate) fn read_split(line: &str, ifs: &str, count: usize) -> Vec<String> {
+    let is_ws = |c: char| c.is_whitespace() && ifs.contains(c);
+    let is_nws = |c: char| !c.is_whitespace() && ifs.contains(c);
+    let chars: Vec<char> = line.chars().collect();
+    let mut pos = 0;
+    while pos < chars.len() && is_ws(chars[pos]) {
+        pos += 1;
+    }
+    let mut values = Vec::with_capacity(count);
+    for _ in 1..count {
+        let start = pos;
+        while pos < chars.len() && !ifs.contains(chars[pos]) {
+            pos += 1;
+        }
+        values.push(chars[start..pos].iter().collect());
+        while pos < chars.len() && is_ws(chars[pos]) {
+            pos += 1;
+        }
+        if pos < chars.len() && is_nws(chars[pos]) {
+            pos += 1;
+            while pos < chars.len() && is_ws(chars[pos]) {
+                pos += 1;
+            }
+        }
+    }
+    if count > 0 {
+        let rest: String = chars[pos..].iter().collect();
+        let mut fields = field_split(
+            &[ExpandedWord {
+                value: rest.clone(),
+                split_fields: true,
+                word_break: false,
+                quoted: false,
+            }],
+            ifs,
+        );
+        if fields.len() <= 1 {
+            values.push(fields.pop().unwrap_or_default());
+        } else {
+            values.push(rest.trim_end_matches(is_ws).to_string());
+        }
+    }
+    values
 }
 
 /// Remove smallest/largest suffix matching pattern.

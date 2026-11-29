@@ -158,45 +158,74 @@ fn arith_short_circuit_div_by_zero() {
 }
 
 #[test]
-#[ignore = "finding: invalid octal literal $((08)) is silently parsed as decimal 8"]
 fn arith_invalid_octal_08_accepted() {
     assert_matches_dash(b"echo $((08))\n");
+    assert_matches_dash(b"echo $((099))\n");
+    assert_matches_dash(b"echo $((0x))\n");
+    // Valid literals keep working.
+    assert_matches_dash(b"echo $((010 + 0x1f + 0X1F + 7 + 0))\n");
 }
 
 #[test]
-#[ignore = "finding: arithmetic variable lookup mishandles spaces, hex, octal, and non-numeric values"]
 fn arith_variable_whitespace_hex_octal_and_non_numeric() {
     assert_matches_dash(b"x=' 42 '; echo $((x + 1))\n");
     assert_matches_dash(b"x=0x10; echo $((x + 1))\n");
     assert_matches_dash(b"x=010; echo $((x + 1))\n");
     assert_matches_dash(b"x=abc; echo $((x))\n");
+    assert_matches_dash(b"x=08; echo $((x))\n");
+    assert_matches_dash(b"x='1 2'; echo $((x))\n");
+    assert_matches_dash(b"x=abc; echo $((x += 1))\n");
+    // Previous behaviour: decimal, negative, empty and unset variables, an
+    // unevaluated branch, and assignment over a non-number.
+    assert_matches_dash(b"x=-5; y=; unset z; echo $((x + y + z + 12))\n");
+    assert_matches_dash(b"x=abc; echo $((0 && x)) $((1 || x)) $((1 ? 2 : x))\n");
+    assert_matches_dash(b"x=abc; echo $((x = 3)); echo $x\n");
 }
 
 #[test]
-#[ignore = "finding: $(case x in x) ...) prematurely closes command substitution at pattern ')'"]
 fn cmdsubst_case_pattern_paren() {
     assert_matches_dash(b"echo $(case x in x) echo ok;; esac)\n");
+    assert_matches_dash(b"x=$(case a in b) echo no;; *) echo star;; esac); echo \"$x\"\n");
+    assert_matches_dash(b"echo $( (case x in x) echo sub;; esac) )\n");
+    assert_matches_dash(b"echo $(echo $(case y in y) echo in;; esac) out)\n");
+    // Previous behaviour: plain, parenthesised-pattern and function bodies.
+    assert_matches_dash(b"echo $(case x in (x) echo p;; esac)\n");
+    assert_matches_dash(b"echo $(echo plain) $(f() { echo fn; }; f) $( (echo sub) )\n");
 }
 
 #[test]
-#[ignore = "finding: ')' inside a heredoc inside $(...) prematurely closes command substitution"]
 fn cmdsubst_heredoc_containing_rparen() {
     assert_matches_dash(b"echo $(cat <<EOF\n)\nEOF\n)\n");
+    assert_matches_dash(b"echo $(cat <<EOF\na)b\nEOF\n) done\n");
 }
 
 #[test]
-#[ignore = "finding: IFS with mixed whitespace and non-whitespace drops leading empty field"]
 fn ifs_mixed_whitespace_and_nonws_leading_delim() {
     assert_matches_dash(
         b"IFS=' :'; x=' : a : : b : '; set -- $x; printf '<%s>' \"$@\"; echo \" ($#)\"\n",
     );
+    assert_matches_dash(
+        b"IFS=' :'; x='a:'; y=' :b'; set -- $x$y; printf '<%s>' \"$@\"; echo \" ($#)\"\n",
+    );
+    // Previous behaviour: whitespace around one delimiter, and a literal prefix.
+    assert_matches_dash(
+        b"IFS=' :'; x='a : b  c'; set -- $x z$x; printf '<%s>' \"$@\"; echo \" ($#)\"\n",
+    );
 }
 
 #[test]
-#[ignore = "finding: EXIT trap sees prior $? instead of exit arg and cannot override exit status"]
 fn trap_exit_sees_exit_status_and_override() {
     assert_matches_dash(b"trap 'echo S=$?' EXIT; (exit 42); exit 7\n");
     assert_matches_dash(b"trap 'exit 9' EXIT; exit 3\n");
+    assert_matches_dash(b"trap 'false; exit' EXIT; exit 3\n");
+    assert_matches_dash(b"trap 'exit 5' EXIT; false\n");
+    assert_matches_dash(b"trap 'exit 9' EXIT; set -e; false\n");
+    assert_matches_dash(b"trap 'echo S=$?; exit 4' EXIT; echo ${x?no}\n");
+    assert_matches_dash(b"(trap 'exit 6' EXIT; exit 1); echo sub=$?\n");
+    assert_matches_dash(b"x=$(trap 'echo T$?' EXIT; exit 3); echo \"$x $?\"\n");
+    // Previous behaviour: a trap that does not exit keeps the exit status.
+    assert_matches_dash(b"trap 'echo bye; false' EXIT; echo hi; exit 3\n");
+    assert_matches_dash(b"trap 'echo $?' EXIT; false\n");
 }
 
 #[test]
@@ -247,59 +276,158 @@ fn deep_nested_subshell_parens_stack_overflow() {
 }
 
 #[test]
-#[ignore = "finding: prefix assignment IFS=: read x y is ignored by read builtin"]
 fn read_ignores_prefix_ifs_assignment() {
     assert_matches_dash(
         b"printf 'a:b\\n' | (IFS=: read x y; printf '<%s><%s>\\n' \"$x\" \"$y\")\n",
     );
-}
-
-#[test]
-#[ignore = "finding: read leaves trailing non-whitespace IFS delimiter attached to last variable"]
-fn read_keeps_trailing_nonws_ifs_delim() {
+    // The prefix IFS lasts only for `read`; a plain `read` keeps splitting
+    // on the default IFS.
     assert_matches_dash(
-        b"printf 'a:b:\\n' | (IFS=:; read x y; printf '<%s><%s>\\n' \"$x\" \"$y\")\n",
+        b"printf 'a:b\\nc d\\n' | (IFS=: read x y; read p q; printf '<%s><%s><%s><%s>\\n' \"$x\" \"$y\" \"$p\" \"$q\")\n",
     );
 }
 
 #[test]
-#[ignore = "finding: prefix assignment before special builtin eval is not visible or persisted"]
+fn read_keeps_trailing_nonws_ifs_delim() {
+    assert_matches_dash(
+        b"printf 'a:b:\\n' | (IFS=:; read x y; printf '<%s><%s>\\n' \"$x\" \"$y\")\n",
+    );
+    // More than one field left keeps the rest as typed; a single variable
+    // and whitespace delimiters follow the same rule.
+    for line in [
+        "a:b::",
+        "a:b:c:",
+        "a:b: ",
+        "a::",
+        "a:",
+        ":",
+        "a::b",
+        " a : b : ",
+    ] {
+        for ifs in [":", " :"] {
+            assert_matches_dash(
+                format!(
+                    "printf '%s\\n' '{line}' | (IFS='{ifs}'; read x y; read_status=$?; printf '<%s><%s>%s\\n' \"$x\" \"$y\" $read_status)\n\
+                     printf '%s\\n' '{line}' | (IFS='{ifs}'; read x; printf '<%s>\\n' \"$x\")\n"
+                )
+                .as_bytes(),
+            );
+        }
+    }
+    // Previous behaviour: default IFS with more fields than variables.
+    assert_matches_dash(
+        b"printf '  p q  r s  \\n' | (read x y; printf '<%s><%s>\\n' \"$x\" \"$y\")\n",
+    );
+}
+
+#[test]
 fn special_builtin_prefix_assignment_not_persisted() {
     assert_matches_dash(b"X=1 eval 'echo $X'; echo \"after:$X\"\n");
+    assert_matches_dash(b"X=1 :; Y=2 set -- a; echo \"<$X><$Y>\"\n");
+    // Regular builtins see the assignment only while they run.
+    assert_matches_dash(b"X=0; X=1 true; Y=1 printf '%s\\n' x; echo \"<$X><$Y>\"\n");
+    assert_matches_dash(b"X=1 command eval 'echo $X'; echo \"<$X>\"\n");
+    // Assignments apply in order, before regular and special builtins alike.
+    assert_matches_dash(b"FOO=abc; FOO=123 BAR=$FOO eval 'echo $BAR'; echo $FOO $BAR\n");
+    assert_matches_dash(
+        b"FOO=abc; FOO=123 BAR=$FOO command eval 'echo $BAR'; echo $FOO \"<$BAR>\"\n",
+    );
+    // A readonly prefix assignment aborts a non-interactive shell.
+    assert_matches_dash(b"readonly R=1; R=2 true; echo after\n");
+    assert_matches_dash(b"readonly R=1; R=2 eval :; echo after\n");
 }
 
 #[test]
-#[ignore = "finding: [ '(' = '(' ] fails with 'too many arguments' instead of POSIX 3-arg rule"]
 fn test_three_arg_lparen_equals_lparen() {
     assert_matches_dash(b"[ '(' = '(' ]; echo $?\n");
+    for expr in [
+        "'(' = ')'",
+        "'(' -a ')'",
+        "! = !",
+        "! ! x",
+        "x -a ''",
+        "'' -o x",
+        "! x = y",
+        "'('",
+        "! '('",
+        // Previous behaviour with 1, 2 and 4 arguments and longer lists.
+        "x",
+        "''",
+        "-n x",
+        "! -z ''",
+        "'(' x ')'",
+        "'(' -z x ')'",
+        "! '(' x ')'",
+        "-n x -a -z ''",
+        "3 -gt 2 -a '(' 1 -lt 2 ')'",
+    ] {
+        assert_matches_dash(format!("[ {expr} ]; echo $?\n").as_bytes());
+    }
 }
 
 #[test]
-#[ignore = "finding: test -eq silently treats overflowing integers as equal instead of failing"]
 fn test_integer_overflow_silent_match() {
     assert_matches_dash(b"[ 99999999999999999999 -eq 99999999999999999999 ]; echo $?\n");
+    for expr in [
+        "abc -eq 0",
+        "'' -eq 0",
+        "0x10 -eq 16",
+        "1 -eq 1 -a 2x -eq 2",
+        // Previous behaviour: decimal operands with sign, zeros and blanks.
+        "' 5 ' -eq 5",
+        "010 -eq 10",
+        "+5 -eq 5",
+        "-9223372036854775808 -lt 0",
+        "3 -ne 4",
+    ] {
+        assert_matches_dash(format!("[ {expr} ]; echo $?\n").as_bytes());
+    }
 }
 
 #[test]
-#[ignore = "finding: shift past $# does not abort non-interactive shell as a special builtin"]
 fn shift_too_many_does_not_abort_noninteractive() {
     assert_matches_dash(b"set -- a b; shift 5; echo $?:$#\n");
+    assert_matches_dash(b"set -- a b; shift abc; echo $?:$#\n");
+    assert_matches_dash(b"set -- a b; shift 5 || echo caught; echo after\n");
+    // A subshell or `command` contains the abort; shifting within range works.
+    assert_matches_dash(b"set -- a b; (shift 5); echo sub:$?; command shift 5; echo cmd:$?\n");
+    assert_matches_dash(
+        b"set -- a b c; shift; echo $#:$1; shift 2; echo $#; shift 0; echo $?:$#\n",
+    );
 }
 
 #[test]
-#[ignore = "finding: readonly violation in for-loop or unset does not abort non-interactive shell"]
 fn readonly_for_loop_and_unset_do_not_abort() {
     assert_matches_dash(b"readonly R=1; for R in a b; do echo $R; done; echo AFTER\n");
     assert_matches_dash(b"readonly R=1; unset R; echo $?\n");
+    assert_matches_dash(b"readonly R=1; readonly R=2; echo AFTER\n");
+    assert_matches_dash(b"readonly R=1; export R=2; echo AFTER\n");
+    // Previous behaviour: ordinary loops, unset and export still work.
+    assert_matches_dash(
+        b"for R in a b; do echo $R; done; X=1; unset X Y; echo \"<$X>$?\"; export E=2; echo $E\n",
+    );
 }
 
 #[test]
-#[ignore = "finding: printf lacks hex integer parsing, char-quote operands, %b \\c stop, and %*s width"]
 fn printf_posix_edge_cases() {
     assert_matches_dash(b"printf '%d %x %o\\n' 0x10 255 64\n");
     assert_matches_dash(b"printf '%d\\n' \"'A\"\n");
     assert_matches_dash(b"printf '%b' 'ab\\ccd' 'ef'\n");
     assert_matches_dash(b"printf '%*s\\n' 5 hi\n");
+    assert_matches_dash(b"printf '%s %b\\n' x 'q\\cz' y w; echo \" rc=$?\"\n");
+    assert_matches_dash(
+        b"printf '%*s|%-*s|%*s|%.*s|%*.*s|%*d|\\n' 5 hi 5 hi -5 hi 2 hello 6 2 hello 4 2\n",
+    );
+    assert_matches_dash(
+        b"printf '%d|' abc 12abc '' ' 7' 010 -0x10 \"'\" '\"B' 99999999999999999999; echo \" rc=$?\"\n",
+    );
+    assert_matches_dash(b"printf '%b|' 'a\\nb' '\\0101' '\\101' 'x\\\\cy' 'tail\\'; echo\n");
+    assert_matches_dash(b"printf '%u %u %#x %#o %X\\n' 5 -1 255 8 255\n");
+    // Previous behaviour: decimal operands, flags, widths and reuse.
+    assert_matches_dash(
+        b"printf '%5d|%-5d|%05d|%+d|% d|%.3d|%5.3d|%.2s|%5b|%5c|\\n' 42 42 42 42 42 5 5 abcdef x a\n",
+    );
+    assert_matches_dash(b"printf '%s-%s\\n' a b c; printf '%d %d|\\n' 1; echo \"rc=$?\"\n");
 }
 
 #[test]
@@ -319,7 +447,6 @@ fn expand_prompt_trailing_backslash_leaks_delimiter() {
 }
 
 #[test]
-#[ignore = "finding: bare redirection '> file' or 'A=1 > file' without a command never opens or creates the file"]
 fn bare_redirection_without_command_never_opens_file() {
     let dir = tempfile::tempdir().unwrap();
     let dash_file = dir.path().join("dash_created");
@@ -337,6 +464,15 @@ fn bare_redirection_without_command_never_opens_file() {
         epsh_file.exists(),
         "epsh failed to create file on bare redirection '> file'"
     );
+    // Truncation, assignments, appends and descriptor restoration match dash.
+    let target = dir.path().join("target");
+    let script = format!(
+        "echo data > {t}; > {t}; wc -c < {t}; A=$(echo x) >> {t}; echo \"$A\"; \
+         echo more >> {t}; 3> {t}; cat {t}; echo hi > {t}; B=$(cat) < {t}; echo \"$B\"; \
+         X=a Y=b; X=$Y Y=$X > {t}; echo $X $Y\n",
+        t = target.display()
+    );
+    assert_matches_dash(script.as_bytes());
 }
 
 // ============================================================================

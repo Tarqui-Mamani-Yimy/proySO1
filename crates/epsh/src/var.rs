@@ -32,7 +32,7 @@ impl VarFlags {
 fn int_cache(value: Option<&ShellBytes>) -> Option<i64> {
     value
         .and_then(|s| s.as_utf8_str())
-        .and_then(|s| s.parse::<i64>().ok())
+        .and_then(crate::arith::shell_integer_value)
 }
 
 pub(crate) fn is_shell_name_bytes(bytes: &[u8]) -> Option<String> {
@@ -196,7 +196,9 @@ impl Variables {
         Ok(())
     }
 
-    /// Get a variable's cached integer value (if it parses as i64).
+    /// Get a variable's cached integer value: its text read as a shell
+    /// arithmetic number, as dash does (surrounding blanks allowed, `0x` hex,
+    /// leading `0` octal, otherwise decimal), or `None` when it is not one.
     pub fn get_int(&self, name: &str) -> Option<i64> {
         self.vars.get(name).and_then(|v| v.int_cache)
     }

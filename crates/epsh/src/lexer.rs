@@ -1013,7 +1013,10 @@ impl Lexer {
                 Some(')') => {
                     depth -= 1;
                     if depth == 0 {
-                        return Ok(content);
+                        if !paren_continues_cmd_subst(&content) {
+                            return Ok(content);
+                        }
+                        depth = 1;
                     }
                     content.push(')');
                 }
@@ -1286,79 +1289,9 @@ impl Lexer {
         word: &mut String,
         span: Span,
     ) -> std::result::Result<(), ShellError> {
-        let mut depth = 1u32;
-        loop {
-            match self.advance() {
-                None => {
-                    self.incomplete_input = true;
-                    return Err(ShellError::Syntax {
-                        msg: "unterminated $(".into(),
-                        span,
-                    });
-                }
-                Some(')') => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Ok(());
-                    }
-                    word.push(')');
-                }
-                Some('(') => {
-                    depth += 1;
-                    word.push('(');
-                }
-                Some('\'') => {
-                    word.push('\'');
-                    loop {
-                        match self.advance() {
-                            None => {
-                                self.incomplete_input = true;
-                                return Err(ShellError::Syntax {
-                                    msg: "unterminated single quote in $()".into(),
-                                    span,
-                                });
-                            }
-                            Some('\'') => {
-                                word.push('\'');
-                                break;
-                            }
-                            Some(c) => word.push(c),
-                        }
-                    }
-                }
-                Some('"') => {
-                    word.push('"');
-                    self.read_double_quoted_raw(word, span)?;
-                    word.push('"');
-                }
-                Some('\\') => {
-                    word.push('\\');
-                    if let Some(c) = self.advance() {
-                        word.push(c);
-                    }
-                }
-                Some('$') => {
-                    word.push('$');
-                    self.read_dollar_raw(word, span)?;
-                }
-                Some('`') => {
-                    word.push('`');
-                    self.read_backtick_raw(word, span)?;
-                    word.push('`');
-                }
-                Some('#') => {
-                    word.push('#');
-                    while let Some(c) = self.peek() {
-                        if c == '\n' {
-                            break;
-                        }
-                        word.push(c);
-                        self.advance();
-                    }
-                }
-                Some(c) => word.push(c),
-            }
-        }
+        let content = self.read_cmd_subst_raw(span)?;
+        word.push_str(&content);
+        Ok(())
     }
 
     /// Read `$((...))` raw content.
@@ -1576,7 +1509,24 @@ fn try_split_assignment(parts: &[WordPart]) -> Option<(String, Vec<WordPart>)> {
     None
 }
 
-use crate::parser::{coalesce_literals, parse_cmdsubst_content};
+use crate::parser::{Parser, coalesce_literals, parse_cmdsubst_content};
+
+/// Whether a `)` that balances the parentheses of `$(` still belongs to the
+/// command inside it, as dash decides by parsing the substitution
+/// recursively: after a case pattern (`case x in x)`) or inside a
+/// here-document body, `content` followed by `)` is still a valid (possibly
+/// unfinished) program, while the `)` that closes the substitution makes it
+/// a syntax error. Only content that can hold such a `)` is parsed, so plain
+/// substitutions are not parsed twice.
+fn paren_continues_cmd_subst(content: &str) -> bool {
+    if !content.contains("case") && !content.contains("<<") {
+        return false;
+    }
+    let mut candidate = String::with_capacity(content.len() + 1);
+    candidate.push_str(content);
+    candidate.push(')');
+    Parser::new(&candidate).parse_interactive().is_ok()
+}
 
 /// Extract the plain text from word parts (for heredoc delimiter, func name, for-var, etc.).
 /// Only extracts from Literal and SingleQuoted parts. Strips CTLESC markers.

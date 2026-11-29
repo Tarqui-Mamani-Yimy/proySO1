@@ -46,6 +46,69 @@ pub fn eval_arith(
     Ok(result)
 }
 
+/// Parse an integer prefix the way C `strtoimax(s, &end, 0)` does: optional
+/// leading whitespace and sign, then `0x`/`0X` hex, a leading `0` octal, or
+/// decimal. Returns the value (`None` when it overflows `i64`) and the number
+/// of bytes consumed, which is 0 when no digit was read.
+pub(crate) fn parse_c_integer(s: &str) -> (Option<i64>, usize) {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && is_c_space(bytes[i]) {
+        i += 1;
+    }
+    let negative = match bytes.get(i) {
+        Some(b'-') => {
+            i += 1;
+            true
+        }
+        Some(b'+') => {
+            i += 1;
+            false
+        }
+        _ => false,
+    };
+    let radix = match (bytes.get(i), bytes.get(i + 1), bytes.get(i + 2)) {
+        (Some(b'0'), Some(b'x' | b'X'), Some(digit)) if digit.is_ascii_hexdigit() => {
+            i += 2;
+            16
+        }
+        (Some(b'0'), _, _) => 8,
+        _ => 10,
+    };
+    let digits_start = i;
+    let mut magnitude: u128 = 0;
+    while let Some(digit) = bytes.get(i).and_then(|b| (*b as char).to_digit(radix)) {
+        // Saturate well above i64's range so huge inputs cannot overflow.
+        magnitude = (magnitude * u128::from(radix) + u128::from(digit)).min(u128::from(u64::MAX));
+        i += 1;
+    }
+    if i == digits_start {
+        return (Some(0), 0);
+    }
+    let value = if negative {
+        0i128.checked_sub(magnitude as i128)
+    } else {
+        Some(magnitude as i128)
+    };
+    (value.and_then(|v| i64::try_from(v).ok()), i)
+}
+
+/// The integer value of a whole variable value, as dash's `atomax(s, 0)`
+/// reads it for arithmetic: blank is 0, trailing blanks are allowed, and
+/// anything else after the number (or an overflow) is not a number.
+pub(crate) fn shell_integer_value(s: &str) -> Option<i64> {
+    let (value, consumed) = parse_c_integer(s);
+    if s.as_bytes()[consumed..].iter().all(|b| is_c_space(*b)) {
+        value
+    } else {
+        None
+    }
+}
+
+fn is_c_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum ArithToken {
     Num(i64),
@@ -96,43 +159,17 @@ fn tokenize(expr: &str) -> Result<Vec<ArithToken>, String> {
         match chars[i] {
             ' ' | '\t' | '\n' => i += 1,
             '0'..='9' => {
+                // Like dash, read the longest C integer prefix (`0x` hex, a
+                // leading `0` octal, else decimal); a following digit such as
+                // the `8` of `08` becomes its own token and fails to parse.
                 let start = i;
-                if chars[i] == '0' && i + 1 < chars.len() {
-                    match chars[i + 1] {
-                        'x' | 'X' => {
-                            // Hex
-                            i += 2;
-                            while i < chars.len() && chars[i].is_ascii_hexdigit() {
-                                i += 1;
-                            }
-                            let s: String = chars[start..i].iter().collect();
-                            let n = i64::from_str_radix(&s[2..], 16)
-                                .map_err(|_| format!("invalid hex: {s}"))?;
-                            tokens.push(ArithToken::Num(n));
-                            continue;
-                        }
-                        '0'..='7' => {
-                            // Octal
-                            i += 1;
-                            while i < chars.len() && matches!(chars[i], '0'..='7') {
-                                i += 1;
-                            }
-                            let s: String = chars[start + 1..i].iter().collect();
-                            let n = i64::from_str_radix(&s, 8)
-                                .map_err(|_| format!("invalid octal: {s}"))?;
-                            tokens.push(ArithToken::Num(n));
-                            continue;
-                        }
-                        _ => {}
-                    }
-                }
-                while i < chars.len() && chars[i].is_ascii_digit() {
+                while i < chars.len() && chars[i].is_ascii_alphanumeric() {
                     i += 1;
                 }
-                let s: String = chars[start..i].iter().collect();
-                let n = s
-                    .parse::<i64>()
-                    .map_err(|_| format!("invalid number: {s}"))?;
+                let run: String = chars[start..i].iter().collect();
+                let (value, consumed) = parse_c_integer(&run);
+                let n = value.ok_or_else(|| format!("invalid number: {run}"))?;
+                i = start + consumed;
                 tokens.push(ArithToken::Num(n));
             }
             c if c == '_' || c.is_ascii_alphabetic() => {
@@ -332,17 +369,27 @@ impl<'a> ArithParser<'a> {
         }
     }
 
-    fn get_var(&self, name: &str) -> i64 {
+    /// Read a variable as an integer like dash's `lookupvarint`: unset or
+    /// blank is 0, otherwise the value must be a whole C integer
+    /// (`shell_integer_value`) or the expansion fails with
+    /// `Illegal number`. Skipped (0) on a branch that is not evaluated.
+    fn get_var(&self, name: &str) -> Result<i64, String> {
+        if self.noeval {
+            return Ok(0);
+        }
         // Fast path: check integer cache first (avoids string→int parse)
         if let Some(n) = self.vars.get_int(name) {
-            return n;
+            return Ok(n);
         }
         // Slow path: special params ($?, $$, $#) and non-cached vars
-        self.vars
+        let Some(value) = self
+            .vars
             .get_special(name, self.exit_status, self.shell_pid, "", None)
             .or_else(|| self.vars.get(name).map(String::from))
-            .and_then(|v| v.parse::<i64>().ok())
-            .unwrap_or(0)
+        else {
+            return Ok(0);
+        };
+        shell_integer_value(&value).ok_or_else(|| format!("Illegal number: {value}"))
     }
 
     fn set_var(&mut self, name: &str, value: i64) {
@@ -397,7 +444,7 @@ impl<'a> ArithParser<'a> {
                             _ => ArithToken::BitXor,
                         };
                         let val =
-                            Self::apply_binop(&binop, self.get_var(&name), right, self.noeval)?
+                            Self::apply_binop(&binop, self.get_var(&name)?, right, self.noeval)?
                                 .expect("compound assignments map to binary operators");
                         self.set_var(&name, val);
                         return Ok(val);
@@ -588,7 +635,7 @@ impl<'a> ArithParser<'a> {
     fn parse_primary(&mut self) -> Result<i64, String> {
         match self.advance().cloned() {
             Some(ArithToken::Num(n)) => Ok(n),
-            Some(ArithToken::Var(name)) => Ok(self.get_var(&name)),
+            Some(ArithToken::Var(name)) => self.get_var(&name),
             Some(ArithToken::LParen) => {
                 let val = self.parse_expr()?;
                 self.expect(&ArithToken::RParen)?;

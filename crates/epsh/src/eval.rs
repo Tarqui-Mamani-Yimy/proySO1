@@ -455,6 +455,9 @@ pub struct Shell {
     pub(crate) in_forked_child: bool,
     /// True while a trap action runs; signals arriving meanwhile wait for it.
     in_trap: bool,
+    /// The status the shell is exiting with while its EXIT trap runs; a bare
+    /// `exit` inside the trap keeps it, as in dash.
+    pub(crate) exiting_status: Option<ExitStatus>,
     /// True when the current eval context will exit after the command completes.
     /// Allows eval_external to exec directly instead of fork+exec (dash's EV_EXIT).
     pub(crate) ev_exit: bool,
@@ -835,6 +838,7 @@ impl ShellBuilder {
             tested: false,
             in_forked_child: false,
             in_trap: false,
+            exiting_status: None,
             ev_exit: false,
             cancel: self.cancel,
             stdout_sink: self.stdout_sink,
@@ -898,6 +902,7 @@ impl Shell {
             tested: false,
             in_forked_child: false,
             in_trap: false,
+            exiting_status: None,
             ev_exit: false,
             cancel: None,
             stdout_sink: None,
@@ -1839,10 +1844,7 @@ impl Shell {
     /// then execute via `run_program`.
     pub fn run_program(&mut self, program: &crate::ast::Program) -> ExitStatus {
         match self.run_program_inner(program, false) {
-            ControlFlow::Continue(_) => {
-                self.run_exit_trap();
-                self.exit_status
-            }
+            ControlFlow::Continue(_) => self.run_exit_trap(self.exit_status),
             ControlFlow::Break(status) => status,
         }
     }
@@ -1896,12 +1898,11 @@ impl Shell {
         result
     }
 
-    /// Finish a REPL at EOF, running the EXIT trap while retaining the last status.
+    /// Finish a REPL at EOF, running the EXIT trap with the last status (an
+    /// `exit N` inside the trap replaces it).
     /// Do not call this after `eval_repl_line` returns `Break`.
     pub fn finish_repl(&mut self) -> ExitStatus {
-        let status = self.exit_status;
-        self.run_exit_trap();
-        status
+        self.run_exit_trap(self.exit_status)
     }
 
     /// Finish a REPL at EOF unless its frontend asks to confirm the exit.
@@ -1910,8 +1911,7 @@ impl Shell {
         if self.request_repl_exit(status) {
             return None;
         }
-        self.run_exit_trap();
-        Some(status)
+        Some(self.run_exit_trap(status))
     }
 
     fn run_program_inner(
@@ -1939,8 +1939,7 @@ impl Shell {
                         }
                         return self.repl_shell_error();
                     }
-                    self.run_exit_trap();
-                    return ControlFlow::Break(n);
+                    return ControlFlow::Break(self.run_exit_trap(n));
                 }
                 Err(EvalError::Shell(e @ (ShellError::Cancelled | ShellError::TimedOut))) => {
                     self.repl_exit_warned = false;
@@ -1975,8 +1974,7 @@ impl Shell {
                     if repl && self.request_repl_exit(n) {
                         return ControlFlow::Continue(self.exit_status);
                     }
-                    self.run_exit_trap();
-                    return ControlFlow::Break(n);
+                    return ControlFlow::Break(self.run_exit_trap(n));
                 }
                 Err(EvalError::Shell(e)) => {
                     self.repl_exit_warned = false;
@@ -1984,15 +1982,12 @@ impl Shell {
                     if repl {
                         return self.repl_shell_error();
                     }
-                    self.exit_status = ExitStatus::MISUSE;
-                    self.run_exit_trap();
-                    return ControlFlow::Break(self.exit_status);
+                    return ControlFlow::Break(self.run_exit_trap(ExitStatus::MISUSE));
                 }
             }
             // Signals that arrived after the command's own trap check.
             if let Err(EvalError::Shell(ShellError::Exit(n))) = self.run_pending_traps() {
-                self.run_exit_trap();
-                return ControlFlow::Break(n);
+                return ControlFlow::Break(self.run_exit_trap(n));
             }
         }
 
@@ -2004,8 +1999,7 @@ impl Shell {
     fn repl_failed_exec(&mut self, status: ExitStatus) -> ControlFlow<ExitStatus, ExitStatus> {
         self.exit_status = status;
         if self.opts.errexit {
-            self.run_exit_trap();
-            ControlFlow::Break(status)
+            ControlFlow::Break(self.run_exit_trap(status))
         } else {
             ControlFlow::Continue(status)
         }
@@ -2014,8 +2008,7 @@ impl Shell {
     fn repl_shell_error(&mut self) -> ControlFlow<ExitStatus, ExitStatus> {
         self.exit_status = ExitStatus::MISUSE;
         if self.opts.errexit {
-            self.run_exit_trap();
-            ControlFlow::Break(ExitStatus::MISUSE)
+            ControlFlow::Break(self.run_exit_trap(ExitStatus::MISUSE))
         } else {
             ControlFlow::Continue(self.exit_status)
         }
@@ -2085,16 +2078,31 @@ impl Shell {
     }
 
     /// Run the EXIT trap if one is set.
-    pub(crate) fn run_exit_trap(&mut self) {
+    ///
+    /// As in dash, the action sees the exit status as `$?` (and as the
+    /// default of `exit`), and an `exit N` inside it replaces the status.
+    /// Returns the status the shell exits with.
+    pub(crate) fn run_exit_trap(&mut self, status: ExitStatus) -> ExitStatus {
+        self.exit_status = status;
+        let mut final_status = status;
         // Remove the trap to prevent recursive invocation
         if let Some(action) = self.traps.remove("EXIT") {
             let mut parser = Parser::new(&action);
             if let Ok(program) = parser.parse() {
+                let previous = self.exiting_status.replace(status);
                 for cmd in &program.commands {
-                    let _ = self.eval_command_internal(cmd);
+                    if let Err(EvalError::Shell(ShellError::Exit(n))) =
+                        self.eval_command_internal(cmd)
+                    {
+                        final_status = n;
+                        break;
+                    }
                 }
+                self.exiting_status = previous;
             }
         }
+        self.exit_status = final_status;
+        final_status
     }
 
     /// Set shell arguments ($0, $1, $2, ...).
@@ -2462,8 +2470,11 @@ impl Shell {
                 for value in &word_list {
                     self.check_cancel()?;
                     if let Err(e) = self.vars.set(var, value) {
+                        // Like dash, assigning a readonly loop variable
+                        // aborts a non-interactive shell; the REPL recovers.
                         self.err_msg(&e);
-                        return Ok(ExitStatus::FAILURE);
+                        self.loop_depth -= 1;
+                        return Err(EvalError::RecoverableSpecialBuiltin(ExitStatus::MISUSE));
                     }
                     match self.eval_command_internal(body) {
                         Ok(s) => last_status = s,
@@ -2558,6 +2569,19 @@ impl Shell {
                 trace.push('\n');
                 self.write_err(&trace);
             }
+            // Like dash, redirections without a command are opened (creating
+            // or truncating their targets, through the redirect-open handler
+            // and its policy) and closed again. They are in place while the
+            // assignments expand (`A=$(cat) < f` reads f), which apply in
+            // order only when every redirection succeeded.
+            let saved_fds = self.setup_redirections(redirs)?;
+            let _redirection_guard = crate::redirect::RedirectionGuard::new(
+                saved_fds,
+                self.stdout_redirect_depth.clone(),
+                self.stderr_redirect_depth.clone(),
+                self.stdout_sink_route.clone(),
+                self.stderr_sink_route.clone(),
+            );
             for assign in assigns {
                 let value = self.expand_string(&assign.value)?;
                 self.vars
@@ -2635,7 +2659,7 @@ impl Shell {
                 return self.eval_function(&func_body, &expanded_args, assigns, &[], span);
             }
             if let Some(status) =
-                self.try_builtin_with_embedder(cmd_name, &expanded_args, assigns, span)?
+                self.run_builtin_with_assignments(cmd_name, &expanded_args, assigns, span)?
             {
                 return Ok(status);
             }
@@ -2653,6 +2677,60 @@ impl Shell {
             redirection_guard.persist();
         } else {
             drop(redirection_guard);
+        }
+        result
+    }
+
+    /// Run a builtin with its prefix assignments (`X=1 cmd`), as POSIX and
+    /// dash do: before a special builtin (`X=1 eval ...`) they are set in the
+    /// shell and persist; before a regular builtin (`IFS=: read a b`) they are
+    /// in effect only while it runs. Assigning a readonly variable is an error
+    /// that aborts a non-interactive shell. `exec` handles its own
+    /// assignments, which go to the command it runs. Returns `None` when
+    /// `name` is not a builtin, leaving the assignments to the external path.
+    fn run_builtin_with_assignments(
+        &mut self,
+        name: &str,
+        args: &[String],
+        assigns: &[Assignment],
+        span: Span,
+    ) -> EvalResult<Option<ExitStatus>> {
+        let is_special = crate::builtins::is_special_builtin(name);
+        let is_builtin = is_special
+            || crate::builtins::is_builtin(name)
+            || self.is_embedder_builtin_registered(name);
+        if assigns.is_empty() || name == "exec" || !is_builtin {
+            return self.try_builtin_with_embedder(name, args, assigns, span);
+        }
+        // Assignments apply in order, so `A=1 B=$A eval ...` sees A in B.
+        let mut saved: Vec<(&str, Option<ShellBytes>)> = Vec::new();
+        let mut result = Ok(());
+        for assign in assigns {
+            let value = match self.expand_string(&assign.value) {
+                Ok(value) => value,
+                Err(error) => {
+                    result = Err(EvalError::from(error));
+                    break;
+                }
+            };
+            if !is_special {
+                saved.push((&assign.name, self.vars.get_bytes(&assign.name).cloned()));
+            }
+            if let Err(msg) = self.vars.set(&assign.name, &value) {
+                self.err_msg(&msg);
+                result = Err(EvalError::RecoverableSpecialBuiltin(ExitStatus::MISUSE));
+                break;
+            }
+        }
+        let result = match result {
+            Ok(()) => self.try_builtin_with_embedder(name, args, assigns, span),
+            Err(error) => Err(error),
+        };
+        for (name, value) in saved.into_iter().rev() {
+            let _ = match value {
+                Some(value) => self.vars.set_bytes(name, value),
+                None => self.vars.unset(name),
+            };
         }
         result
     }
@@ -3191,7 +3269,7 @@ impl Shell {
                     Err(_) => ExitStatus::FAILURE,
                 };
                 // Run subshell's own EXIT trap if it set one
-                self.run_exit_trap();
+                let status = self.run_exit_trap(status);
                 sys::exit_child(status);
             }
 
@@ -3376,7 +3454,7 @@ impl Shell {
                     | Err(EvalError::FailedExec(n)) => n,
                     Err(_) => ExitStatus::FAILURE,
                 };
-                self.run_exit_trap();
+                let status = self.run_exit_trap(status);
                 sys::exit_child(status);
             }
 

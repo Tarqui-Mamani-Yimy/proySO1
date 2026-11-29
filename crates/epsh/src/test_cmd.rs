@@ -3,165 +3,181 @@ use crate::shell_bytes::ShellBytes;
 use crate::sys;
 
 /// Full POSIX test/[ implementation with compound expressions.
+///
+/// Up to four arguments follow the POSIX argument-count rules (so
+/// `[ '(' = '(' ]` compares two strings and `[ ! = ! ]` is true); longer
+/// expressions use the precedence parser below. An error, such as a
+/// non-integer operand of `-eq`, returns status 2.
 pub(crate) fn test_eval(args: &[&str]) -> ExitStatus {
-    if args.is_empty() {
-        return ExitStatus::FAILURE;
+    match test_args(args) {
+        Ok(true) => ExitStatus::SUCCESS,
+        Ok(false) => ExitStatus::FAILURE,
+        Err(msg) => {
+            eprintln!("test: {msg}");
+            ExitStatus::MISUSE
+        }
     }
+}
+
+/// Evaluate `args` with the POSIX rules for 0 to 4 arguments, falling back
+/// to the precedence parser for cases those rules leave unspecified.
+fn test_args(args: &[&str]) -> Result<bool, String> {
+    match args {
+        [] => Ok(false),
+        [arg] => Ok(!arg.is_empty()),
+        ["!", arg] => Ok(arg.is_empty()),
+        [left, op, right] if is_binary_operator(op) => binary_test(left, op, right),
+        ["!", rest @ ..] if args.len() <= 4 => test_args(rest).map(|result| !result),
+        ["(", inner @ .., ")"] if args.len() <= 4 => test_args(inner),
+        _ => test_parse(args),
+    }
+}
+
+fn test_parse(args: &[&str]) -> Result<bool, String> {
     let mut pos = 0;
-    let result = test_or(args, &mut pos);
+    let result = test_or(args, &mut pos)?;
     // If there are unconsumed arguments, it's a syntax error
     if pos < args.len() {
-        eprintln!("test: too many arguments");
-        return ExitStatus::MISUSE;
+        return Err("too many arguments".into());
     }
-    if result {
-        ExitStatus::SUCCESS
-    } else {
-        ExitStatus::FAILURE
-    }
+    Ok(result)
 }
 
-fn test_or(args: &[&str], pos: &mut usize) -> bool {
-    let mut result = test_and(args, pos);
+fn is_binary_operator(op: &str) -> bool {
+    matches!(
+        op,
+        "=" | "=="
+            | "!="
+            | "<"
+            | ">"
+            | "-eq"
+            | "-ne"
+            | "-lt"
+            | "-le"
+            | "-gt"
+            | "-ge"
+            | "-nt"
+            | "-ot"
+            | "-ef"
+            | "-a"
+            | "-o"
+    )
+}
+
+/// An integer operand of `-eq` and friends: decimal, with optional sign and
+/// surrounding blanks, like dash. Anything else, including a value that
+/// overflows, is an error.
+fn test_integer(s: &str) -> Result<i64, String> {
+    s.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r'))
+        .parse::<i64>()
+        .map_err(|_| format!("Illegal number: {s}"))
+}
+
+fn binary_test(left: &str, op: &str, right: &str) -> Result<bool, String> {
+    Ok(match op {
+        "=" | "==" => left == right,
+        "!=" => left != right,
+        "<" => left < right,
+        ">" => left > right,
+        "-a" => !left.is_empty() && !right.is_empty(),
+        "-o" => !left.is_empty() || !right.is_empty(),
+        "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge" => {
+            let (left, right) = (test_integer(left)?, test_integer(right)?);
+            match op {
+                "-eq" => left == right,
+                "-ne" => left != right,
+                "-lt" => left < right,
+                "-le" => left <= right,
+                "-gt" => left > right,
+                _ => left >= right,
+            }
+        }
+        _ => {
+            // File comparison operators
+            let lm = std::fs::metadata(ShellBytes::from_str_lossless(left).to_path_buf()).ok();
+            let rm = std::fs::metadata(ShellBytes::from_str_lossless(right).to_path_buf()).ok();
+            match op {
+                "-nt" => match (lm, rm) {
+                    (Some(l), Some(r)) => l.modified().ok() > r.modified().ok(),
+                    (Some(_), None) => true,
+                    _ => false,
+                },
+                "-ot" => match (lm, rm) {
+                    (Some(l), Some(r)) => l.modified().ok() < r.modified().ok(),
+                    (None, Some(_)) => true,
+                    _ => false,
+                },
+                _ => {
+                    use std::os::unix::fs::MetadataExt;
+                    match (lm, rm) {
+                        (Some(l), Some(r)) => l.dev() == r.dev() && l.ino() == r.ino(),
+                        _ => false,
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn test_or(args: &[&str], pos: &mut usize) -> Result<bool, String> {
+    let mut result = test_and(args, pos)?;
     while *pos < args.len() && args[*pos] == "-o" {
         *pos += 1;
-        let right = test_and(args, pos);
+        let right = test_and(args, pos)?;
         result = result || right;
     }
-    result
+    Ok(result)
 }
 
-fn test_and(args: &[&str], pos: &mut usize) -> bool {
-    let mut result = test_not(args, pos);
+fn test_and(args: &[&str], pos: &mut usize) -> Result<bool, String> {
+    let mut result = test_not(args, pos)?;
     while *pos < args.len() && args[*pos] == "-a" {
         *pos += 1;
-        let right = test_not(args, pos);
+        let right = test_not(args, pos)?;
         result = result && right;
     }
-    result
+    Ok(result)
 }
 
-fn test_not(args: &[&str], pos: &mut usize) -> bool {
+fn test_not(args: &[&str], pos: &mut usize) -> Result<bool, String> {
     if *pos < args.len() && args[*pos] == "!" {
         *pos += 1;
-        !test_primary(args, pos)
+        Ok(!test_primary(args, pos)?)
     } else {
         test_primary(args, pos)
     }
 }
 
-fn test_primary(args: &[&str], pos: &mut usize) -> bool {
+fn test_primary(args: &[&str], pos: &mut usize) -> Result<bool, String> {
     if *pos >= args.len() {
-        return false;
+        return Ok(false);
     }
 
     // Parenthesized expression
     if args[*pos] == "(" {
         *pos += 1;
-        let result = test_or(args, pos);
+        let result = test_or(args, pos)?;
         if *pos < args.len() && args[*pos] == ")" {
             *pos += 1;
         }
-        return result;
+        return Ok(result);
     }
 
-    // Binary operators (check if next token is binary op)
-    if *pos + 2 <= args.len() {
-        let maybe_op = if *pos + 1 < args.len() {
-            args[*pos + 1]
-        } else {
-            ""
-        };
-        match maybe_op {
-            "=" | "==" => {
-                let left = args[*pos];
-                *pos += 2;
-                let right = if *pos < args.len() { args[*pos] } else { "" };
-                *pos += 1;
-                return left == right;
-            }
-            "!=" => {
-                let left = args[*pos];
-                *pos += 2;
-                let right = if *pos < args.len() { args[*pos] } else { "" };
-                *pos += 1;
-                return left != right;
-            }
-            "<" => {
-                let left = args[*pos];
-                *pos += 2;
-                let right = if *pos < args.len() { args[*pos] } else { "" };
-                *pos += 1;
-                return left < right;
-            }
-            ">" => {
-                let left = args[*pos];
-                *pos += 2;
-                let right = if *pos < args.len() { args[*pos] } else { "" };
-                *pos += 1;
-                return left > right;
-            }
-            "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge" => {
-                let left = args[*pos].parse::<i64>().unwrap_or(0);
-                let op = args[*pos + 1];
-                *pos += 2;
-                let right = if *pos < args.len() {
-                    let r = args[*pos].parse::<i64>().unwrap_or(0);
-                    *pos += 1;
-                    r
-                } else {
-                    *pos += 1;
-                    0
-                };
-                return match op {
-                    "-eq" => left == right,
-                    "-ne" => left != right,
-                    "-lt" => left < right,
-                    "-le" => left <= right,
-                    "-gt" => left > right,
-                    "-ge" => left >= right,
-                    _ => false,
-                };
-            }
-            "-nt" | "-ot" | "-ef" => {
-                // File comparison operators
-                let left = args[*pos];
-                *pos += 2;
-                let right = if *pos < args.len() {
-                    let r = args[*pos];
-                    *pos += 1;
-                    r
-                } else {
-                    *pos += 1;
-                    ""
-                };
-                let lm = std::fs::metadata(ShellBytes::from_str_lossless(left).to_path_buf()).ok();
-                let rm = std::fs::metadata(ShellBytes::from_str_lossless(right).to_path_buf()).ok();
-                return match maybe_op {
-                    "-nt" => match (lm, rm) {
-                        (Some(l), Some(r)) => l.modified().ok() > r.modified().ok(),
-                        (Some(_), None) => true,
-                        _ => false,
-                    },
-                    "-ot" => match (lm, rm) {
-                        (Some(l), Some(r)) => l.modified().ok() < r.modified().ok(),
-                        (None, Some(_)) => true,
-                        _ => false,
-                    },
-                    "-ef" => {
-                        use std::os::unix::fs::MetadataExt;
-                        match (lm, rm) {
-                            (Some(l), Some(r)) => l.dev() == r.dev() && l.ino() == r.ino(),
-                            _ => false,
-                        }
-                    }
-                    _ => false,
-                };
-            }
-            _ => {}
+    // Binary operators (check if next token is binary op); a missing right
+    // operand compares against the empty string.
+    if *pos + 1 < args.len() {
+        let op = args[*pos + 1];
+        if is_binary_operator(op) && !matches!(op, "-a" | "-o") {
+            let left = args[*pos];
+            let right = args.get(*pos + 2).copied().unwrap_or("");
+            *pos += 3;
+            return binary_test(left, op, right);
         }
     }
+    Ok(test_unary_or_string(args, pos))
+}
 
+fn test_unary_or_string(args: &[&str], pos: &mut usize) -> bool {
     // Unary operators — only match if there's a following operand
     // (and the operand isn't a closing paren or binary op)
     let op = args[*pos];

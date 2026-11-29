@@ -69,7 +69,7 @@ impl Shell {
                     .get(1)
                     .and_then(|s| s.parse::<i32>().ok())
                     .map(ExitStatus::from)
-                    .unwrap_or(self.exit_status);
+                    .unwrap_or(self.exiting_status.unwrap_or(self.exit_status));
                 return Err(crate::eval::EvalError::Shell(ShellError::Exit(code)));
             }
             "return" => {
@@ -134,11 +134,13 @@ impl Shell {
                     return Err(crate::eval::EvalError::Shell(ShellError::Continue(1)));
                 }
             }
-            "export" => Some(self.builtin_export(args)),
-            "readonly" => Some(self.builtin_readonly(args)),
-            "unset" => Some(self.builtin_unset(args)),
+            // Like dash, these special builtins abort a non-interactive
+            // shell on an error (shift past `$#`, a readonly variable).
+            "export" => return self.builtin_export(args).map(Some),
+            "readonly" => return self.builtin_readonly(args).map(Some),
+            "unset" => return self.builtin_unset(args).map(Some),
             "set" => Some(self.builtin_set(args)),
-            "shift" => Some(self.builtin_shift(args)),
+            "shift" => return self.builtin_shift(args).map(Some),
             "eval" => return self.builtin_eval(args).map(Some),
             "." | "source" => Some(self.builtin_dot(args, span)?),
             "test" | "[" => Some(self.builtin_test(args)),
@@ -248,13 +250,13 @@ impl Shell {
         ExitStatus::SUCCESS
     }
 
-    fn builtin_export(&mut self, args: &[String]) -> ExitStatus {
+    fn builtin_export(&mut self, args: &[String]) -> crate::eval::EvalResult<ExitStatus> {
         if args.len() <= 1 {
             // Print all exported variables
             for (k, v) in self.vars.exported_env() {
                 self.write_out(&format!("export {k}=\"{v}\"\n"));
             }
-            return ExitStatus::SUCCESS;
+            return Ok(ExitStatus::SUCCESS);
         }
 
         for arg in &args[1..] {
@@ -263,35 +265,34 @@ impl Shell {
                 let value = &arg[eq + 1..];
                 if let Err(e) = self.vars.set(name, value) {
                     self.err_msg(&format!("export: {e}"));
-                    return ExitStatus::FAILURE;
+                    return Err(self.special_builtin_error(ExitStatus::MISUSE));
                 }
                 self.vars.export(name);
             } else {
                 self.vars.export(arg);
             }
         }
-        ExitStatus::SUCCESS
+        Ok(ExitStatus::SUCCESS)
     }
 
-    fn builtin_readonly(&mut self, args: &[String]) -> ExitStatus {
+    fn builtin_readonly(&mut self, args: &[String]) -> crate::eval::EvalResult<ExitStatus> {
         for arg in &args[1..] {
             if let Some(eq) = arg.find('=') {
                 let name = &arg[..eq];
                 let value = &arg[eq + 1..];
                 if let Err(e) = self.vars.set(name, value) {
                     self.err_msg(&format!("readonly: {e}"));
-                    return ExitStatus::FAILURE;
+                    return Err(self.special_builtin_error(ExitStatus::MISUSE));
                 }
                 self.vars.set_readonly(name);
             } else {
                 self.vars.set_readonly(arg);
             }
         }
-        ExitStatus::SUCCESS
+        Ok(ExitStatus::SUCCESS)
     }
 
-    fn builtin_unset(&mut self, args: &[String]) -> ExitStatus {
-        let mut status = ExitStatus::SUCCESS;
+    fn builtin_unset(&mut self, args: &[String]) -> crate::eval::EvalResult<ExitStatus> {
         let mut unset_funcs = false;
         let mut i = 1;
 
@@ -312,10 +313,10 @@ impl Shell {
                 self.functions.remove(arg.as_str());
             } else if let Err(e) = self.vars.unset(arg) {
                 self.err_msg(&format!("unset: {e}"));
-                status = ExitStatus::FAILURE;
+                return Err(self.special_builtin_error(ExitStatus::MISUSE));
             }
         }
-        status
+        Ok(ExitStatus::SUCCESS)
     }
 
     fn builtin_set(&mut self, args: &[String]) -> ExitStatus {
@@ -393,17 +394,23 @@ impl Shell {
         ExitStatus::SUCCESS
     }
 
-    fn builtin_shift(&mut self, args: &[String]) -> ExitStatus {
-        let n = args
-            .get(1)
-            .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or(1);
+    fn builtin_shift(&mut self, args: &[String]) -> crate::eval::EvalResult<ExitStatus> {
+        let n = match args.get(1) {
+            None => 1,
+            Some(arg) => match arg.parse::<usize>() {
+                Ok(n) => n,
+                Err(_) => {
+                    self.err_msg(&format!("shift: Illegal number: {arg}"));
+                    return Err(self.special_builtin_error(ExitStatus::MISUSE));
+                }
+            },
+        };
         if n > self.vars.positional.len() {
             self.err_msg("shift: can't shift that many");
-            return ExitStatus::FAILURE;
+            return Err(self.special_builtin_error(ExitStatus::MISUSE));
         }
         self.vars.positional = self.vars.positional[n..].to_vec();
-        ExitStatus::SUCCESS
+        Ok(ExitStatus::SUCCESS)
     }
 
     /// Parse and execute a script inline (propagates control flow).
@@ -540,52 +547,11 @@ impl Shell {
 
         // Split on IFS and assign to variables
         let ifs = self.vars.ifs().to_string();
-        if var_names.len() == 1 {
-            // Single variable gets the whole line (with leading/trailing IFS stripped)
-            let trimmed = line.trim_matches(|c: char| ifs.contains(c));
-            if let Err(e) = self.vars.set(var_names[0], trimmed) {
+        let values = crate::expand::read_split(&line, &ifs, var_names.len());
+        for (name, value) in var_names.iter().zip(&values) {
+            if let Err(e) = self.vars.set(name, value) {
                 self.err_msg(&format!("read: {e}"));
                 return ExitStatus::FAILURE;
-            }
-        } else {
-            // Multiple variables: split on IFS, last gets remainder
-            let mut fields = Vec::new();
-            let chars: Vec<char> = line.chars().collect();
-            let mut pos = 0;
-
-            // Skip leading IFS whitespace
-            while pos < chars.len() && ifs.contains(chars[pos]) && chars[pos].is_whitespace() {
-                pos += 1;
-            }
-
-            for vi in 0..var_names.len() {
-                if vi == var_names.len() - 1 {
-                    // Last variable gets the rest
-                    let rest: String = chars[pos..].iter().collect();
-                    // Trim trailing IFS whitespace
-                    let trimmed =
-                        rest.trim_end_matches(|c: char| ifs.contains(c) && c.is_whitespace());
-                    fields.push(trimmed.to_string());
-                } else {
-                    // Accumulate until next IFS char
-                    let start = pos;
-                    while pos < chars.len() && !ifs.contains(chars[pos]) {
-                        pos += 1;
-                    }
-                    fields.push(chars[start..pos].iter().collect());
-                    // Skip IFS delimiters
-                    while pos < chars.len() && ifs.contains(chars[pos]) {
-                        pos += 1;
-                    }
-                }
-            }
-
-            for (vi, name) in var_names.iter().enumerate() {
-                let value = fields.get(vi).map(|s| s.as_str()).unwrap_or("");
-                if let Err(e) = self.vars.set(name, value) {
-                    self.err_msg(&format!("read: {e}"));
-                    return ExitStatus::FAILURE;
-                }
             }
         }
         // POSIX: return >0 if EOF was detected, even if data was read
@@ -1157,6 +1123,7 @@ impl Shell {
         let mut arg_idx = 2;
         let fmt_chars: Vec<char> = format.chars().collect();
         let mut out = String::new();
+        let mut failed = false;
 
         use std::fmt::Write;
 
@@ -1213,21 +1180,42 @@ impl Shell {
                         flags.push(fmt_chars[i]);
                         i += 1;
                     }
-                    let mut width_s = String::new();
-                    while i < fmt_chars.len() && fmt_chars[i].is_ascii_digit() {
-                        width_s.push(fmt_chars[i]);
+                    // A `*` width or precision takes the next operand, as an
+                    // integer; a negative width left-aligns and a negative
+                    // precision is ignored.
+                    let mut width = 0usize;
+                    if i < fmt_chars.len() && fmt_chars[i] == '*' {
                         i += 1;
+                        let value = self.printf_integer(args.get(arg_idx), &mut failed);
+                        arg_idx += 1;
+                        if value < 0 {
+                            flags.push('-');
+                        }
+                        width = usize::try_from(value.unsigned_abs()).unwrap_or(usize::MAX);
+                    } else {
+                        let mut width_s = String::new();
+                        while i < fmt_chars.len() && fmt_chars[i].is_ascii_digit() {
+                            width_s.push(fmt_chars[i]);
+                            i += 1;
+                        }
+                        width = width_s.parse().unwrap_or(width);
                     }
-                    let width: usize = width_s.parse().unwrap_or(0);
                     let mut precision = None;
                     if i < fmt_chars.len() && fmt_chars[i] == '.' {
                         i += 1;
-                        let mut prec = String::new();
-                        while i < fmt_chars.len() && fmt_chars[i].is_ascii_digit() {
-                            prec.push(fmt_chars[i]);
+                        if i < fmt_chars.len() && fmt_chars[i] == '*' {
                             i += 1;
+                            let value = self.printf_integer(args.get(arg_idx), &mut failed);
+                            arg_idx += 1;
+                            precision = usize::try_from(value).ok();
+                        } else {
+                            let mut prec = String::new();
+                            while i < fmt_chars.len() && fmt_chars[i].is_ascii_digit() {
+                                prec.push(fmt_chars[i]);
+                                i += 1;
+                            }
+                            precision = Some(prec.parse::<usize>().unwrap_or(0));
                         }
-                        precision = Some(prec.parse::<usize>().unwrap_or(0));
                     }
                     if i >= fmt_chars.len() {
                         break;
@@ -1235,75 +1223,51 @@ impl Shell {
                     let conv = fmt_chars[i];
                     i += 1;
                     let left_align = flags.contains('-');
-                    let zero_pad = flags.contains('0') && !left_align;
+                    let pad = |out: &mut String, text: &str| {
+                        if left_align {
+                            let _ = write!(out, "{text:<width$}");
+                        } else {
+                            let _ = write!(out, "{text:>width$}");
+                        }
+                    };
                     match conv {
                         's' => {
                             let val = args.get(arg_idx).map(|s| s.as_str()).unwrap_or("");
                             arg_idx += 1;
-                            let val = if let Some(p) = precision {
-                                &val[..val.len().min(p)]
-                            } else {
-                                val
+                            let val: String = match precision {
+                                Some(p) => val.chars().take(p).collect(),
+                                None => val.to_string(),
                             };
-                            if left_align {
-                                let _ = write!(out, "{val:<width$}");
-                            } else {
-                                let _ = write!(out, "{val:>width$}");
-                            }
+                            pad(&mut out, &val);
                         }
-                        'd' | 'i' => {
-                            let val = args
-                                .get(arg_idx)
-                                .and_then(|s| s.parse::<i64>().ok())
-                                .unwrap_or(0);
+                        'd' | 'i' | 'u' | 'o' | 'x' | 'X' => {
+                            let val = self.printf_integer(args.get(arg_idx), &mut failed);
                             arg_idx += 1;
-                            if zero_pad {
-                                let _ = write!(out, "{val:0>width$}");
-                            } else if left_align {
-                                let _ = write!(out, "{val:<width$}");
-                            } else {
-                                let _ = write!(out, "{val:>width$}");
-                            }
-                        }
-                        'o' => {
-                            let val = args
-                                .get(arg_idx)
-                                .and_then(|s| s.parse::<i64>().ok())
-                                .unwrap_or(0);
-                            arg_idx += 1;
-                            let _ = write!(out, "{val:o}");
-                        }
-                        'x' => {
-                            let val = args
-                                .get(arg_idx)
-                                .and_then(|s| s.parse::<i64>().ok())
-                                .unwrap_or(0);
-                            arg_idx += 1;
-                            let _ = write!(out, "{val:x}");
-                        }
-                        'X' => {
-                            let val = args
-                                .get(arg_idx)
-                                .and_then(|s| s.parse::<i64>().ok())
-                                .unwrap_or(0);
-                            arg_idx += 1;
-                            let _ = write!(out, "{val:X}");
+                            out.push_str(&format_printf_integer(
+                                val, conv, &flags, width, precision,
+                            ));
                         }
                         'c' => {
                             let val = args
                                 .get(arg_idx)
                                 .and_then(|s| s.chars().next())
-                                .unwrap_or('\0');
+                                .map(String::from)
+                                .unwrap_or_default();
                             arg_idx += 1;
-                            if val != '\0' {
-                                out.push(val);
-                            }
+                            pad(&mut out, &val);
                         }
                         '%' => out.push('%'),
                         'b' => {
                             let val = args.get(arg_idx).map(|s| s.as_str()).unwrap_or("");
                             arg_idx += 1;
-                            out.push_str(&unescape_echo(val));
+                            let mut text = String::new();
+                            let stop = unescape_printf_b(val, &mut text);
+                            pad(&mut out, &text);
+                            if stop {
+                                // `\c` ends all output, like dash.
+                                self.write_out(&out);
+                                return printf_status(failed);
+                            }
                         }
                         c => {
                             out.push('%');
@@ -1322,8 +1286,155 @@ impl Shell {
         }
 
         self.write_out(&out);
+        printf_status(failed)
+    }
+
+    /// An integer operand of `printf`, like dash's `getintmax`: a leading
+    /// quote gives the code of the next byte (`'A` is 65); otherwise a C
+    /// integer with `0x` hex and `0` octal. A missing operand is 0; a bad one
+    /// is reported, sets `failed`, and uses the number read so far.
+    fn printf_integer(&self, arg: Option<&String>, failed: &mut bool) -> i64 {
+        let Some(arg) = arg else {
+            return 0;
+        };
+        if let Some(rest) = arg.strip_prefix(['\'', '"']) {
+            let bytes = ShellBytes::from_str_lossless(rest);
+            return bytes.as_bytes().first().copied().map_or(0, i64::from);
+        }
+        let (value, consumed) = crate::arith::parse_c_integer(arg);
+        let problem = if consumed < arg.len() {
+            Some(if consumed == 0 {
+                "expected numeric value"
+            } else {
+                "not completely converted"
+            })
+        } else if value.is_none() {
+            Some("Numerical result out of range")
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            self.err_msg(&format!("printf: {arg}: {problem}"));
+            *failed = true;
+        }
+        value.unwrap_or(if arg.trim_start().starts_with('-') {
+            i64::MIN
+        } else {
+            i64::MAX
+        })
+    }
+}
+
+fn printf_status(failed: bool) -> ExitStatus {
+    if failed {
+        ExitStatus::FAILURE
+    } else {
         ExitStatus::SUCCESS
     }
+}
+
+/// Format a `printf` integer conversion (`d i u o x X`) with C's flags
+/// (`- + space 0 #`), width and precision (minimum digits). `u o x X`
+/// print the value as unsigned 64-bit, like dash.
+fn format_printf_integer(
+    value: i64,
+    conv: char,
+    flags: &str,
+    width: usize,
+    precision: Option<usize>,
+) -> String {
+    let unsigned = value as u64;
+    let (mut digits, sign) = match conv {
+        'o' => (format!("{unsigned:o}"), ""),
+        'x' => (format!("{unsigned:x}"), ""),
+        'X' => (format!("{unsigned:X}"), ""),
+        'u' => (unsigned.to_string(), ""),
+        _ => {
+            let sign = if value < 0 {
+                "-"
+            } else if flags.contains('+') {
+                "+"
+            } else if flags.contains(' ') {
+                " "
+            } else {
+                ""
+            };
+            (value.unsigned_abs().to_string(), sign)
+        }
+    };
+    if let Some(precision) = precision {
+        if precision == 0 && value == 0 {
+            digits.clear();
+        } else if digits.len() < precision {
+            digits.insert_str(0, &"0".repeat(precision - digits.len()));
+        }
+    }
+    let prefix = match conv {
+        'o' if flags.contains('#') && !digits.starts_with('0') => "0",
+        'x' if flags.contains('#') && value != 0 => "0x",
+        'X' if flags.contains('#') && value != 0 => "0X",
+        _ => "",
+    };
+    let len = sign.len() + prefix.len() + digits.len();
+    if width <= len {
+        format!("{sign}{prefix}{digits}")
+    } else if flags.contains('-') {
+        format!("{sign}{prefix}{digits}{}", " ".repeat(width - len))
+    } else if flags.contains('0') && precision.is_none() {
+        format!("{sign}{prefix}{}{digits}", "0".repeat(width - len))
+    } else {
+        format!("{}{sign}{prefix}{digits}", " ".repeat(width - len))
+    }
+}
+
+/// Expand the escapes of a `printf %b` operand like dash: the `echo -e`
+/// escapes, `\0NNN` and `\NNN` octal bytes, and `\c`, which ends all
+/// output. Returns true when `\c` was found.
+fn unescape_printf_b(s: &str, out: &mut String) -> bool {
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '\\' || i + 1 == chars.len() {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let escape = chars[i + 1];
+        i += 2;
+        match escape {
+            'c' => return true,
+            '0'..='7' => {
+                // `\0NNN` takes up to three digits after the 0.
+                let (mut value, max_digits) = if escape == '0' {
+                    (0u32, 3)
+                } else {
+                    (escape.to_digit(8).unwrap_or(0), 2)
+                };
+                let start = i;
+                while i < chars.len() && i < start + max_digits {
+                    let Some(digit) = chars[i].to_digit(8) else {
+                        break;
+                    };
+                    value = value * 8 + digit;
+                    i += 1;
+                }
+                out.push_str(&crate::encoding::bytes_to_str(&[(value & 0xff) as u8]));
+            }
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            '\\' => out.push('\\'),
+            'a' => out.push('\x07'),
+            'b' => out.push('\x08'),
+            'f' => out.push('\x0c'),
+            'r' => out.push('\r'),
+            'v' => out.push('\x0b'),
+            other => {
+                out.push('\\');
+                out.push(other);
+            }
+        }
+    }
+    false
 }
 
 /// Parse the options of `command`: the describe mode (`-v`/`-V`, `None` to

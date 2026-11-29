@@ -2222,6 +2222,8 @@ mod interactive_input_tests {
             "cat <<-EOF\n\tbody",
             "echo ${var",
             "echo $(echo hi",
+            "echo $(case x in x)",
+            "echo $(cat <<EOF\n)",
             "echo > 'open",
             "while true; do",
             "for i in a; do",

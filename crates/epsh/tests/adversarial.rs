@@ -549,7 +549,14 @@ fn errexit_functions_subshells_pipelines_and_cmdsubst() {
 
 #[test]
 fn case_brackets_and_unclosed_bracket_literal() {
-    assert_matches_dash(b"case a in [^a]) echo MATCH;; *) echo NO;; esac\n");
+    // POSIX leaves `[^...]` unspecified and dash versions disagree (0.5.11
+    // negates, 0.5.12 reads `^` literally), so epsh's choice is pinned
+    // instead: `^` is literal, as in current dash; `[!...]` negates.
+    let caret = run_shell_stdin(
+        epsh_bin(),
+        b"case a in [^a]) echo MATCH;; *) echo NO;; esac\n",
+    );
+    assert_eq!(caret.stdout, b"MATCH\n");
     assert_matches_dash(b"case a in [!a]) echo MATCH;; *) echo NO;; esac\n");
     assert_matches_dash(b"case - in [a-]) echo MATCH;; *) echo NO;; esac\n");
     assert_matches_dash(b"case ] in []]) echo MATCH;; *) echo NO;; esac\n");

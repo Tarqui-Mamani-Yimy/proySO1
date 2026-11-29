@@ -397,18 +397,19 @@ impl LayoutTree {
                 let second = self.minimum_pixels(second);
                 match direction {
                     Direction::Horizontal => MinPixels {
-                        width: first
-                            .width
+                        width: round_up_to_cell(first.width, self.config.cell.width)
                             .saturating_add(self.config.divider)
-                            .saturating_add(second.width),
+                            .saturating_add(round_up_to_cell(second.width, self.config.cell.width)),
                         height: first.height.max(second.height),
                     },
                     Direction::Vertical => MinPixels {
                         width: first.width.max(second.width),
-                        height: first
-                            .height
+                        height: round_up_to_cell(first.height, self.config.cell.height)
                             .saturating_add(self.config.divider)
-                            .saturating_add(second.height),
+                            .saturating_add(round_up_to_cell(
+                                second.height,
+                                self.config.cell.height,
+                            )),
                     },
                 }
             }
@@ -561,6 +562,10 @@ impl LayoutTree {
 
 fn div_ceil(value: u32, divisor: u32) -> u32 {
     value / divisor + u32::from(!value.is_multiple_of(divisor))
+}
+
+fn round_up_to_cell(pixels: u32, cell: u32) -> u32 {
+    div_ceil(pixels, cell).saturating_mul(cell)
 }
 
 fn contains(node: &Node, pane: PaneId) -> bool {

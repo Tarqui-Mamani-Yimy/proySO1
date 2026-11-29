@@ -231,9 +231,9 @@ fn command_from_object(object: &Map<String, Value>) -> Result<ControlCommand, Co
             if !allowed_fields(object, &["v", "id", "cmd", "pane", "direction"]) {
                 return Err(ControlErrorCode::InvalidArguments);
             }
-            let direction = match object.get("direction").and_then(Value::as_str) {
-                Some("right") => ControlDirection::Right,
-                Some("down") => ControlDirection::Down,
+            let direction = match object.get("direction") {
+                Some(Value::String(direction)) if direction == "right" => ControlDirection::Right,
+                Some(Value::String(direction)) if direction == "down" => ControlDirection::Down,
                 Some(_) => return Err(ControlErrorCode::InvalidArguments),
                 None => return Err(ControlErrorCode::MissingArguments),
             };

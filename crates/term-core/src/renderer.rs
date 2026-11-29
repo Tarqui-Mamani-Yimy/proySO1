@@ -375,13 +375,34 @@ impl WheelAccumulator {
             return 0;
         }
         let total = self.remainder + lines;
-        let whole = if total >= 0.0 {
+        if !total.is_finite() {
+            self.remainder = 0.0;
+            return if total.is_sign_positive() {
+                i32::MAX
+            } else {
+                i32::MIN
+            };
+        }
+        let whole_f = if total >= 0.0 {
             (total + 1e-9).floor()
         } else {
             (total - 1e-9).ceil()
+        };
+        if whole_f >= f64::from(i32::MAX) {
+            self.remainder = 0.0;
+            return i32::MAX;
         }
-        .clamp(i32::MIN as f64, i32::MAX as f64) as i32;
-        self.remainder = total - f64::from(whole);
+        if whole_f <= f64::from(i32::MIN) {
+            self.remainder = 0.0;
+            return i32::MIN;
+        }
+        let whole = whole_f as i32;
+        let next_remainder = total - f64::from(whole);
+        self.remainder = if next_remainder.is_finite() {
+            next_remainder
+        } else {
+            0.0
+        };
         whole
     }
 }
@@ -427,7 +448,8 @@ pub fn next_vertex_buffer_capacity_bytes(
     if required_bytes <= current_capacity_bytes {
         current_capacity_bytes.max(1)
     } else {
-        required_bytes.max(1).next_power_of_two()
+        let required = required_bytes.max(1);
+        required.checked_next_power_of_two().unwrap_or(required)
     }
 }
 

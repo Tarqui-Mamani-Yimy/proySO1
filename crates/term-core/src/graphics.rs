@@ -228,7 +228,7 @@ pub fn reply(context: &ResponseContext, result: Result<(), GraphicsError>) -> Op
     if context.image_id.is_none() && context.image_number.is_none() {
         return None;
     }
-    if (success && context.quiet == 1) || (!success && context.quiet == 2) {
+    if context.quiet == 2 || (success && context.quiet == 1) {
         return None;
     }
     let mut out = b"\x1b_G".to_vec();
@@ -911,8 +911,8 @@ fn parse_delete(
             row: control
                 .number("y")
                 .map_err(|_| invalid("x and y are required"))?
-                .ok_or_else(|| invalid("x and y are required"))? as i64
-                - 1,
+                .ok_or_else(|| invalid("x and y are required"))?
+                .saturating_sub(1) as i64,
         },
         "x" | "X" => crate::placements::DeleteSelector::Column {
             column: (control
@@ -925,8 +925,8 @@ fn parse_delete(
             row: control
                 .number("y")
                 .map_err(|_| invalid("y is required"))?
-                .ok_or_else(|| invalid("y is required"))? as i64
-                - 1,
+                .ok_or_else(|| invalid("y is required"))?
+                .saturating_sub(1) as i64,
         },
         "z" | "Z" => crate::placements::DeleteSelector::ZIndex {
             z: control

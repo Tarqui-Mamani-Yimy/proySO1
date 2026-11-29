@@ -172,9 +172,9 @@ impl PlacementStore {
     }
 
     pub fn prune_evicted_primary(&mut self, boundary: u64) {
+        let boundary = i64::try_from(boundary).unwrap_or(i64::MAX);
         self.placements.retain(|placement| {
-            placement.anchor.screen != GridScreen::Primary
-                || placement.anchor.line >= boundary as i64
+            placement.anchor.screen != GridScreen::Primary || placement.anchor.line >= boundary
         });
     }
 
@@ -260,7 +260,7 @@ impl PlacementStore {
                         < placement
                             .anchor
                             .line
-                            .saturating_add(placement.cells.rows as i64)
+                            .saturating_add(saturating_i64(placement.cells.rows))
             }
             DeleteSelector::ZIndex { z } => placement.z == z,
         };
@@ -290,7 +290,9 @@ impl PlacementStore {
     }
 
     pub fn visible(&self, viewport: Viewport) -> Vec<VisiblePlacement> {
-        let end_row = viewport.top_row.saturating_add(viewport.rows as i64);
+        let end_row = viewport
+            .top_row
+            .saturating_add(saturating_i64(viewport.rows));
         let mut visible: Vec<_> = self
             .placements
             .iter()
@@ -300,7 +302,7 @@ impl PlacementStore {
                 let row_end = placement
                     .anchor
                     .line
-                    .saturating_add(placement.cells.rows as i64)
+                    .saturating_add(saturating_i64(placement.cells.rows))
                     .min(end_row);
                 let col_start = placement.anchor.column;
                 let col_end = col_start
@@ -323,13 +325,17 @@ impl PlacementStore {
     }
 }
 
+fn saturating_i64(value: usize) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
 fn intersects_cell(placement: &Placement, column: usize, row: i64) -> bool {
     placement.anchor.line <= row
         && row
             < placement
                 .anchor
                 .line
-                .saturating_add(placement.cells.rows as i64)
+                .saturating_add(saturating_i64(placement.cells.rows))
         && placement.anchor.column <= column
         && column
             < placement
@@ -339,12 +345,14 @@ fn intersects_cell(placement: &Placement, column: usize, row: i64) -> bool {
 }
 
 fn intersects_viewport(placement: &Placement, viewport: Viewport) -> bool {
-    let bottom = viewport.top_row.saturating_add(viewport.rows as i64);
+    let bottom = viewport
+        .top_row
+        .saturating_add(saturating_i64(viewport.rows));
     placement.anchor.line < bottom
         && placement
             .anchor
             .line
-            .saturating_add(placement.cells.rows as i64)
+            .saturating_add(saturating_i64(placement.cells.rows))
             > viewport.top_row
         && placement.anchor.column < viewport.columns
         && placement

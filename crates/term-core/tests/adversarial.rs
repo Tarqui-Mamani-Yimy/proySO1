@@ -39,23 +39,46 @@ fn graphics_invalid_placement_on_transmit_display_permanently_locks_decoding() {
 }
 
 #[test]
-#[ignore = "finding: kitty graphics q=2 still emits OK replies on success (violates kitty protocol)"]
 fn graphics_quiet_mode_2_still_emits_ok_replies() {
-    let ctx = ResponseContext {
+    let ctx = |quiet| ResponseContext {
         image_id: Some(7),
         image_number: None,
         placement_id: None,
-        quiet: 2,
+        quiet,
     };
     assert_eq!(
-        reply(&ctx, Ok(())),
+        reply(&ctx(2), Ok(())),
         None,
         "q=2 must suppress both OK and error replies"
+    );
+    assert_eq!(
+        reply(
+            &ctx(2),
+            Err(nulix_core::graphics::GraphicsError::not_found())
+        ),
+        None,
+        "q=2 must suppress error replies"
+    );
+    // Normal quiet modes keep their existing behavior.
+    assert!(reply(&ctx(0), Ok(())).is_some());
+    assert!(
+        reply(
+            &ctx(0),
+            Err(nulix_core::graphics::GraphicsError::not_found())
+        )
+        .is_some()
+    );
+    assert_eq!(reply(&ctx(1), Ok(())), None);
+    assert!(
+        reply(
+            &ctx(1),
+            Err(nulix_core::graphics::GraphicsError::not_found())
+        )
+        .is_some()
     );
 }
 
 #[test]
-#[ignore = "finding: kitty delete d=p,x=0,y=0 underflows y to -1 while saturating x to 0"]
 fn graphics_delete_y_zero_underflows_to_negative_row() {
     let mut proto = GraphicsProtocol::new(GraphicsFilePolicy::default());
     match proto.ingest(b"Ga=d,d=p,x=0,y=0") {
@@ -67,36 +90,47 @@ fn graphics_delete_y_zero_underflows_to_negative_row() {
                 cmd.selector
             );
         }
-        Ingest::Reply(Some(_)) => {} // rejecting 0 as invalid 1-based coordinate would also be valid
         other => panic!("unexpected ingest outcome: {other:?}"),
+    }
+    match proto.ingest(b"Ga=d,d=y,y=0") {
+        Ingest::Delete(cmd) => assert_eq!(cmd.selector, DeleteSelector::Row { row: 0 }),
+        other => panic!("unexpected ingest outcome for d=y,y=0: {other:?}"),
+    }
+    // Normal 1-based coordinates map to 0-based indices unchanged.
+    match proto.ingest(b"Ga=d,d=p,x=3,y=4") {
+        Ingest::Delete(cmd) => {
+            assert_eq!(cmd.selector, DeleteSelector::Cell { column: 2, row: 3 });
+        }
+        other => panic!("unexpected ingest outcome for d=p,x=3,y=4: {other:?}"),
+    }
+    match proto.ingest(b"Ga=d,d=y,y=4") {
+        Ingest::Delete(cmd) => assert_eq!(cmd.selector, DeleteSelector::Row { row: 3 }),
+        other => panic!("unexpected ingest outcome for d=y,y=4: {other:?}"),
     }
 }
 
 #[test]
-#[ignore = "finding: next_vertex_buffer_capacity_bytes panics with overflow when required_bytes > usize::MAX/2 + 1"]
 fn renderer_next_vertex_buffer_capacity_overflows_and_panics() {
     let huge = (usize::MAX / 2) + 2;
-    let cap = next_vertex_buffer_capacity_bytes(0, huge);
-    assert!(cap >= huge);
+    assert_eq!(next_vertex_buffer_capacity_bytes(0, huge), huge);
+    assert_eq!(next_vertex_buffer_capacity_bytes(0, usize::MAX), usize::MAX);
 }
 
 #[test]
-#[ignore = "finding: WheelAccumulator::push_lines poisons remainder to +inf and stays stuck at i32::MAX"]
 fn renderer_wheel_accumulator_poisoned_to_infinity() {
     let mut wheel = WheelAccumulator::default();
-    let _ = wheel.push_lines(1e308);
-    let _ = wheel.push_lines(1e308);
-    // After overflowing to +inf, scrolling down by -1 line should not keep returning i32::MAX.
-    let step = wheel.push_lines(-1.0);
-    assert_ne!(
-        step,
-        i32::MAX,
-        "WheelAccumulator remained permanently poisoned at +inf"
-    );
+    assert_eq!(wheel.push_lines(1e308), i32::MAX);
+    assert_eq!(wheel.push_lines(1e308), i32::MAX);
+    // After overflowing, scrolling down by -1 line works normally instead of staying at i32::MAX.
+    assert_eq!(wheel.push_lines(-1.0), -1);
+
+    let mut neg = WheelAccumulator::default();
+    assert_eq!(neg.push_lines(-1e308), i32::MIN);
+    assert_eq!(neg.push_lines(-1e308), i32::MIN);
+    assert_eq!(neg.push_lines(1.0), 1);
 }
 
 #[test]
-#[ignore = "finding: control split with non-string direction returns MISSING_ARGUMENTS instead of INVALID_ARGUMENTS"]
 fn control_split_non_string_direction_reports_missing_instead_of_invalid() {
     for raw in [
         br#"{"v":1,"id":1,"cmd":"split","direction":123}"#.as_slice(),
@@ -111,34 +145,48 @@ fn control_split_non_string_direction_reports_missing_instead_of_invalid() {
             err
         );
     }
+    // Missing direction still reports MISSING_ARGUMENTS.
+    let missing = parse_request(br#"{"v":1,"id":1,"cmd":"split"}"#).unwrap_err();
+    assert_eq!(missing.code, ControlErrorCode::MissingArguments);
 }
 
 #[test]
-#[ignore = "finding: nested split at exact minimum pixel width hides focused pane and draws an orphan divider"]
 fn layout_nested_split_exact_min_width_hides_pane_and_draws_orphan_divider() {
     // cell = 10x10, divider = 5, min_cols = 4 (40px), min_rows = 2 (20px).
-    // Split(Split(p1, p3), p2) has minimum_pixels.width = (40+5+40) + 5 + 40 = 130px.
+    // Inner Split(p1, p3) needs 85px -> rounded to 9 cells (90px) by outer child_rects,
+    // so outer Split(Split(p1, p3), p2) needs 90 + 5 + 40 = 135px to show all three panes.
     let mut tree = LayoutTree::new(Rect::new(0, 0, 200, 100), CellSize::new(10, 10), 5, 4, 2);
     let p1 = tree.root_pane();
     let p2 = tree.split(p1, Direction::Horizontal).unwrap();
-    let _p3 = tree.split(p1, Direction::Horizontal).unwrap();
+    let p3 = tree.split(p1, Direction::Horizontal).unwrap();
 
+    // At 130px the whole tree cannot fit, so focused p2 stays visible and no orphan divider is drawn.
     tree.resize_window(Rect::new(0, 0, 130, 100));
     let panes = tree.layout(p2);
     let p2_layout = panes.iter().find(|p| p.pane == p2).unwrap();
     let dividers = tree.divider_rects(p2);
-
-    // Either p2 must stay visible (since it is focused and fits on its own), OR
-    // if p2 is hidden then no divider may border the hidden pane.
     assert!(
         !p2_layout.hidden,
-        "focused pane p2 became hidden at exact minimum_pixels width (130px) while {} dividers were still emitted: {panes:?}, dividers={dividers:?}",
-        dividers.len()
+        "focused pane p2 became hidden at 130px: {panes:?}, dividers={dividers:?}"
     );
+    assert!(
+        dividers.is_empty(),
+        "no divider may border hidden panes when only p2 is visible: {dividers:?}"
+    );
+
+    // At 135px all three panes fit at their minimum cell widths with two valid dividers.
+    tree.resize_window(Rect::new(0, 0, 135, 100));
+    let panes = tree.layout(p2);
+    assert!(
+        panes
+            .iter()
+            .all(|p| !p.hidden && p.cols >= 4 && p.rows >= 2)
+    );
+    assert_eq!(tree.divider_rects(p2).len(), 2);
+    assert!(panes.iter().any(|p| p.pane == p3 && !p.hidden));
 }
 
 #[test]
-#[ignore = "finding: Placement with rows > i64::MAX wraps to negative i64 in visible() and vanishes"]
 fn placements_huge_rows_wraps_i64_negative() {
     let mut store = PlacementStore::default();
     store.place(Placement::new(
@@ -162,17 +210,33 @@ fn placements_huge_rows_wraps_i64_negative() {
         (0, 0),
         0,
     ));
-    let visible = store.visible(Viewport {
+    let viewport = Viewport {
         screen: GridScreen::Primary,
         top_row: 0,
         rows: 10,
         columns: 10,
-    });
+    };
+    let visible = store.visible(viewport);
     assert_eq!(
         visible.len(),
         1,
         "placement anchored at (0,0) vanished because rows as i64 wrapped negative"
     );
+    assert_eq!(visible[0].rows, 10);
+
+    // DeleteSelector::Row and prune_evicted_primary also saturate safely.
+    let freed = store.delete(
+        DeleteSelector::Row { row: 5 },
+        true,
+        GridAnchor {
+            screen: GridScreen::Primary,
+            line: 0,
+            column: 0,
+        },
+        GridScreen::Primary,
+        viewport,
+    );
+    assert_eq!(freed, vec![1]);
 }
 
 // ============================================================================

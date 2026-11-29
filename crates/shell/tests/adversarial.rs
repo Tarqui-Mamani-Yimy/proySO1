@@ -60,7 +60,6 @@ fn run_line(session: &mut PtySession, prompt: &str, line: &str) -> String {
 // ============================================================================
 
 #[test]
-#[ignore = "finding: deny command /bin/echo is bypassed by //bin/echo and /bin/./echo"]
 fn policy_path_command_deny_bypassed_by_non_normalized_paths() {
     let _guard = lock_pty();
     let dir = TempDir::new().unwrap();
@@ -81,7 +80,20 @@ fn policy_path_command_deny_bypassed_by_non_normalized_paths() {
 
     let double_slash = run_line(&mut session, "P> ", "//bin/echo BYPASS_SLASH");
     let dot_segment = run_line(&mut session, "P> ", "/bin/./echo BYPASS_DOT");
+    // A relative path resolves against the shell's directory, not the process's.
+    let _ = run_line(&mut session, "P> ", "cd /usr");
+    let relative = run_line(&mut session, "P> ", "../bin/echo BYPASS_RELATIVE");
+    let allowed = run_line(&mut session, "P> ", "printf 'ALLOWED%s\\n' _OK");
     let _ = session.send_line("exit");
+
+    assert!(
+        relative.contains("denied by policy") && !relative.contains("BYPASS_RELATIVE\r\n"),
+        "../bin/echo from /usr bypassed `deny command /bin/echo`: {relative:?}"
+    );
+    assert!(
+        allowed.contains("ALLOWED_OK"),
+        "other commands still run: {allowed:?}"
+    );
 
     assert!(
         double_slash.contains("denied by policy"),

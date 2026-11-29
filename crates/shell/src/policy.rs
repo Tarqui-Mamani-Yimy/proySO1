@@ -125,15 +125,27 @@ fn strip_comment(line: &str) -> &str {
 }
 
 impl Policy {
-    /// Decide a command by its `argv[0]` bytes.
-    pub fn command_action(&self, argv0: &[u8]) -> Action {
+    /// Decide a command by its `argv[0]` bytes. A name matches `argv[0]`, its
+    /// basename, or, when `argv[0]` is a path, that path resolved against
+    /// `cwd` and lexically normalized like write targets, so `//bin/rm`,
+    /// `/bin/./rm` and `../bin/rm` all reach a `/bin/rm` rule.
+    pub fn command_action(&self, argv0: &[u8], cwd: &Path) -> Action {
+        use std::os::unix::ffi::OsStrExt;
         let basename = argv0.rsplit(|&byte| byte == b'/').next().unwrap_or(argv0);
+        let as_path =
+            |bytes: &[u8]| normalize_target(cwd, Path::new(std::ffi::OsStr::from_bytes(bytes)));
+        let resolved = argv0.contains(&b'/').then(|| as_path(argv0));
         self.commands
             .iter()
             .find(|(_, names)| {
-                names
-                    .iter()
-                    .any(|name| name.as_bytes() == argv0 || name.as_bytes() == basename)
+                names.iter().any(|name| {
+                    let name = name.as_bytes();
+                    name == argv0
+                        || name == basename
+                        || resolved
+                            .as_ref()
+                            .is_some_and(|path| name.starts_with(b"/") && as_path(name) == *path)
+                })
             })
             .map_or(self.default, |(action, _)| *action)
     }
@@ -190,7 +202,11 @@ pub fn install(shell: &mut Shell, policy: Policy) {
     let policy = Arc::new(policy);
     let commands = Arc::clone(&policy);
     shell.set_command_policy(Box::new(move |argv: &[ShellBytes]| {
-        match commands.command_action(argv[0].as_bytes()) {
+        // epsh sets the shell's directory for the duration of this call.
+        let cwd = epsh::eval::external_command_cwd()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("/"));
+        match commands.command_action(argv[0].as_bytes(), &cwd) {
             Action::Allow => CommandPolicyDecision::Allow,
             Action::Deny => CommandPolicyDecision::Deny(String::new()),
         }
@@ -289,8 +305,8 @@ mod tests {
     fn comments_and_blank_lines_are_ignored() {
         let policy =
             parse("# header\n\n   \ndefault deny # trailing\nallow command ls # list\n").unwrap();
-        assert_eq!(policy.command_action(b"ls"), Action::Allow);
-        assert_eq!(policy.command_action(b"rm"), Action::Deny);
+        assert_eq!(policy.command_action(b"ls", Path::new("/")), Action::Allow);
+        assert_eq!(policy.command_action(b"rm", Path::new("/")), Action::Deny);
     }
 
     #[test]
@@ -303,9 +319,12 @@ mod tests {
     #[test]
     fn hash_starting_a_token_starts_a_comment() {
         let policy = parse("default allow\ndeny command rm # comment\n\t#indented\n").unwrap();
-        assert_eq!(policy.command_action(b"rm"), Action::Deny);
-        assert_eq!(policy.command_action(b"#"), Action::Allow);
-        assert_eq!(policy.command_action(b"comment"), Action::Allow);
+        assert_eq!(policy.command_action(b"rm", Path::new("/")), Action::Deny);
+        assert_eq!(policy.command_action(b"#", Path::new("/")), Action::Allow);
+        assert_eq!(
+            policy.command_action(b"comment", Path::new("/")),
+            Action::Allow
+        );
     }
 
     #[test]
@@ -325,21 +344,50 @@ mod tests {
     #[test]
     fn first_matching_command_rule_wins() {
         let policy = parse("default allow\ndeny command rm\nallow command rm cp\n").unwrap();
-        assert_eq!(policy.command_action(b"rm"), Action::Deny);
-        assert_eq!(policy.command_action(b"cp"), Action::Allow);
-        assert_eq!(policy.command_action(b"mv"), Action::Allow);
+        assert_eq!(policy.command_action(b"rm", Path::new("/")), Action::Deny);
+        assert_eq!(policy.command_action(b"cp", Path::new("/")), Action::Allow);
+        assert_eq!(policy.command_action(b"mv", Path::new("/")), Action::Allow);
         let policy = parse("default deny\nallow command rm\ndeny command rm\n").unwrap();
-        assert_eq!(policy.command_action(b"rm"), Action::Allow);
+        assert_eq!(policy.command_action(b"rm", Path::new("/")), Action::Allow);
     }
 
     #[test]
     fn command_names_match_argv0_or_its_basename() {
         let policy = parse("default allow\ndeny command rm /opt/tool\n").unwrap();
-        assert_eq!(policy.command_action(b"/bin/rm"), Action::Deny);
-        assert_eq!(policy.command_action(b"./rm"), Action::Deny);
-        assert_eq!(policy.command_action(b"/opt/tool"), Action::Deny);
-        assert_eq!(policy.command_action(b"tool"), Action::Allow);
-        assert_eq!(policy.command_action(b"rmdir"), Action::Allow);
+        let cwd = Path::new("/home/user");
+        assert_eq!(policy.command_action(b"/bin/rm", cwd), Action::Deny);
+        assert_eq!(policy.command_action(b"./rm", cwd), Action::Deny);
+        assert_eq!(policy.command_action(b"/opt/tool", cwd), Action::Deny);
+        assert_eq!(policy.command_action(b"tool", cwd), Action::Allow);
+        assert_eq!(policy.command_action(b"rmdir", cwd), Action::Allow);
+    }
+
+    #[test]
+    fn command_paths_are_compared_after_lexical_normalization() {
+        let policy = parse("default allow\ndeny command /bin/echo\n").unwrap();
+        let cwd = Path::new("/usr");
+        for argv0 in [
+            &b"/bin/echo"[..],
+            b"//bin/echo",
+            b"/bin/./echo",
+            b"/usr/../bin/echo",
+            b"/bin//echo",
+            b"../bin/echo",
+            b"../../../bin/echo",
+        ] {
+            assert_eq!(
+                policy.command_action(argv0, cwd),
+                Action::Deny,
+                "{}",
+                String::from_utf8_lossy(argv0)
+            );
+        }
+        assert_eq!(policy.command_action(b"/bin/echo2", cwd), Action::Allow);
+        assert_eq!(policy.command_action(b"/usr/bin/echo", cwd), Action::Allow);
+        assert_eq!(policy.command_action(b"bin/echo", cwd), Action::Allow);
+        // A rule written with `.` or `//` is normalized too.
+        let written = parse("default allow\ndeny command //opt/./tool\n").unwrap();
+        assert_eq!(written.command_action(b"/opt/tool", cwd), Action::Deny);
     }
 
     #[test]

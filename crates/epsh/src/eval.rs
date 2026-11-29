@@ -335,7 +335,7 @@ thread_local! {
 }
 
 /// Working directory of the command currently being passed to the external
-/// handler, or `None` outside a handler call.
+/// handler or checked by the command policy, or `None` outside those calls.
 ///
 /// `cd` changes only the shell's own working directory, not the process's, so
 /// a handler that spawns or resolves paths itself needs this to behave like
@@ -1678,9 +1678,15 @@ impl Shell {
     /// Consult the command policy for `argv`. On denial, write the
     /// diagnostic and return the status the command yields instead of running.
     pub(crate) fn command_policy_denial(&mut self, argv: &[String]) -> Option<ExitStatus> {
+        let cwd = self.cwd.clone();
         let policy = self.command_policy.as_mut()?;
         let argv_bytes: Vec<ShellBytes> = argv.iter().cloned().map(Into::into).collect();
-        match policy(&argv_bytes) {
+        // The policy sees the shell's directory through `external_command_cwd`,
+        // so it can resolve a relative `argv[0]` such as `../bin/rm`.
+        let previous = EXTERNAL_COMMAND_CWD.with(|current| current.borrow_mut().replace(cwd));
+        let decision = policy(&argv_bytes);
+        EXTERNAL_COMMAND_CWD.with(|current| *current.borrow_mut() = previous);
+        match decision {
             CommandPolicyDecision::Allow => None,
             CommandPolicyDecision::Deny(reason) => {
                 let name = &argv[0];

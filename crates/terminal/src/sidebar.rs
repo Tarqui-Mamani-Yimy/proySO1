@@ -552,8 +552,13 @@ pub fn git_branch(cwd: &Path) -> Option<String> {
         let git_dir = if dot_git.is_dir() {
             dot_git
         } else if dot_git.is_file() {
-            let text = std::fs::read_to_string(&dot_git).ok()?;
-            let target = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
+            let text = read_small(&dot_git)?;
+            let first_line = text.lines().next()?;
+            let target_str = first_line.strip_prefix("gitdir:")?.trim();
+            if target_str.is_empty() {
+                return None;
+            }
+            let target = PathBuf::from(target_str);
             if target.is_absolute() {
                 target
             } else {
@@ -562,22 +567,33 @@ pub fn git_branch(cwd: &Path) -> Option<String> {
         } else {
             continue;
         };
-        let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+        let head = read_small(&git_dir.join("HEAD"))?;
         return branch_from_head(&head);
     }
     None
 }
 
+/// Read at most 4 KiB of a git metadata file (`.git` or `HEAD`), matching
+/// `crates/shell/src/prompt.rs`, and keep only its first line.
+fn read_small(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(4096)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let first_line = bytes.split(|&b| b == b'\n').next()?;
+    let first_line = first_line.strip_suffix(b"\r").unwrap_or(first_line);
+    std::str::from_utf8(first_line).ok().map(str::to_owned)
+}
+
 fn branch_from_head(head: &str) -> Option<String> {
-    let head = head.trim();
+    let head = head.lines().next()?.trim();
     if let Some(reference) = head.strip_prefix("ref:") {
         let reference = reference.trim();
-        return Some(
-            reference
-                .strip_prefix("refs/heads/")
-                .unwrap_or(reference)
-                .to_owned(),
-        );
+        let branch = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+        return (!branch.is_empty()).then(|| branch.to_owned());
     }
     (head.len() >= 7 && head.bytes().all(|b| b.is_ascii_hexdigit())).then(|| head[..7].to_owned())
 }
@@ -645,6 +661,55 @@ mod tests {
             Some("0123456".into())
         );
         assert_eq!(branch_from_head("nonsense"), None);
+    }
+
+    #[test]
+    fn head_rejects_empty_branch_names() {
+        assert_eq!(branch_from_head("ref:"), None);
+        assert_eq!(branch_from_head("ref:   \n"), None);
+        assert_eq!(branch_from_head("ref: refs/heads/\n"), None);
+    }
+
+    #[test]
+    fn head_uses_only_the_first_line() {
+        assert_eq!(
+            branch_from_head("ref: refs/heads/main\ngarbage"),
+            Some("main".into())
+        );
+        assert_eq!(
+            branch_from_head("0123456789abcdef\ngarbage"),
+            Some("0123456".into())
+        );
+        assert_eq!(branch_from_head("\nref: refs/heads/main\n"), None);
+    }
+
+    #[test]
+    fn git_branch_uses_first_line_of_git_file_and_bounds_reads() {
+        let root =
+            std::env::temp_dir().join(format!("nulix-sidebar-git-adv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("worktrees/wt")).unwrap();
+        std::fs::create_dir_all(root.join("wt")).unwrap();
+        std::fs::write(root.join("worktrees/wt/HEAD"), "ref: refs/heads/feat/y\n").unwrap();
+        std::fs::write(
+            root.join("wt/.git"),
+            "gitdir: ../worktrees/wt\nextra: line\n",
+        )
+        .unwrap();
+        assert_eq!(git_branch(&root.join("wt")), Some("feat/y".into()));
+
+        // A single-line HEAD larger than 4 KiB must be bounded to 4096 bytes.
+        std::fs::create_dir_all(root.join("huge/.git")).unwrap();
+        let long_head = format!("ref: refs/heads/{}\n", "a".repeat(8192));
+        std::fs::write(root.join("huge/.git/HEAD"), long_head).unwrap();
+        let bounded = git_branch(&root.join("huge")).unwrap();
+        assert!(
+            bounded.len() <= 4096,
+            "HEAD read was not bounded to 4 KiB: got {} bytes",
+            bounded.len()
+        );
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

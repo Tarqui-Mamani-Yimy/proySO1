@@ -422,16 +422,25 @@ enum ApcCursorState {
 impl ApcCursorTracker {
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<TerminalSegment> {
         let mut segments = Vec::new();
-        let mut data = Vec::new();
-        for &byte in bytes {
-            match self.state {
-                ApcCursorState::Ground => {
-                    if byte == 0x1b {
-                        self.state = ApcCursorState::Escape;
-                    } else {
-                        data.push(byte);
-                    }
+        let mut data = Vec::with_capacity(bytes.len());
+        let mut index = 0;
+        while index < bytes.len() {
+            if self.state == ApcCursorState::Ground {
+                // Text up to the next ESC is data: copy it in one go.
+                let run = memchr::memchr(0x1b, &bytes[index..]).unwrap_or(bytes.len() - index);
+                data.extend_from_slice(&bytes[index..index + run]);
+                index += run;
+                if index == bytes.len() {
+                    break;
                 }
+                index += 1;
+                self.state = ApcCursorState::Escape;
+                continue;
+            }
+            let byte = bytes[index];
+            index += 1;
+            match self.state {
+                ApcCursorState::Ground => unreachable!("ground bytes are copied above"),
                 ApcCursorState::Escape => {
                     if byte == b'_' {
                         self.payload.clear();
@@ -618,6 +627,38 @@ fn commit_placement(
 mod tests {
     use super::*;
     use crate::blocks::GridScreen;
+
+    /// Data runs merged, so only the stream content and APC order are compared.
+    fn merged(segments: Vec<TerminalSegment>) -> Vec<(bool, Vec<u8>)> {
+        let mut merged: Vec<(bool, Vec<u8>)> = Vec::new();
+        for segment in segments {
+            match segment {
+                TerminalSegment::Data(data) => match merged.last_mut() {
+                    Some((false, previous)) => previous.extend(data),
+                    _ => merged.push((false, data)),
+                },
+                TerminalSegment::Apc(payload) => merged.push((true, payload)),
+            }
+        }
+        merged
+    }
+
+    #[test]
+    fn apc_splitting_copies_the_same_text_at_every_chunk_boundary() {
+        const MIXED_STREAM: &[u8] = b"plain text\x1b]7;file://host/tmp\x1b\\more\x1b]133;A\x07\x1b[31mred\x1b_Gi=1;AAAA\x1b\\x\x1b\x1b]133;B\x1b\\\x1b]0;cancel\x18tail\x1b_Gbad\x1aend\x1b";
+        let whole = merged(ApcCursorTracker::default().feed(MIXED_STREAM));
+        assert_eq!(
+            whole.iter().filter(|(apc, _)| *apc).count(),
+            1,
+            "one complete APC; the one cancelled by SUB is dropped"
+        );
+        for split in 0..=MIXED_STREAM.len() {
+            let mut tracker = ApcCursorTracker::default();
+            let mut segments = tracker.feed(&MIXED_STREAM[..split]);
+            segments.extend(tracker.feed(&MIXED_STREAM[split..]));
+            assert_eq!(merged(segments), whole, "split at byte {split}");
+        }
+    }
 
     /// Host that decodes synchronously on the test thread when asked.
     #[derive(Default)]

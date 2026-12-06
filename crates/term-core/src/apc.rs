@@ -33,7 +33,17 @@ impl Observer {
     /// Return complete opaque payloads, without interpreting kitty command data.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Vec<u8>> {
         let mut payloads = Vec::new();
-        for &byte in bytes {
+        let mut index = 0;
+        while index < bytes.len() {
+            if self.state == State::Ground {
+                // Only ESC leaves the ground state: skip plain text at once.
+                match memchr::memchr(0x1b, &bytes[index..]) {
+                    Some(skip) => index += skip,
+                    None => break,
+                }
+            }
+            let byte = bytes[index];
+            index += 1;
             match self.state {
                 State::Ground => {
                     if byte == 0x1b {
@@ -106,6 +116,20 @@ impl Default for Observer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MIXED_STREAM: &[u8] = b"plain text\x1b]7;file://host/tmp\x1b\\more\x1b]133;A\x07\x1b[31mred\x1b_Gi=1;AAAA\x1b\\x\x1b\x1b]133;B\x1b\\\x1b]0;cancel\x18tail\x1b_Gbad\x1aend\x1b";
+
+    #[test]
+    fn plain_text_skipping_finds_the_same_payloads_at_every_chunk_boundary() {
+        let whole = Observer::new(DEFAULT_MAX_PAYLOAD_BYTES).feed(MIXED_STREAM);
+        assert_eq!(whole, vec![b"Gi=1;AAAA".to_vec()]);
+        for split in 0..=MIXED_STREAM.len() {
+            let mut observer = Observer::new(DEFAULT_MAX_PAYLOAD_BYTES);
+            let mut payloads = observer.feed(&MIXED_STREAM[..split]);
+            payloads.extend(observer.feed(&MIXED_STREAM[split..]));
+            assert_eq!(payloads, whole, "split at byte {split}");
+        }
+    }
 
     fn framed(payload: &[u8]) -> Vec<u8> {
         [b"\x1b_".as_slice(), payload, b"\x1b\\"].concat()

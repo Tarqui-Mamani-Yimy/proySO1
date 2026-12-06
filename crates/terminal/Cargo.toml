@@ -13,6 +13,7 @@ name = "nulix"
 path = "src/main.rs"
 
 [dependencies]
+memchr = "2.8"
 nulix-core = { path = "../term-core" }
 shellux-vault = { path = "../vault" }
 winit = "0.30"

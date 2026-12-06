@@ -199,14 +199,16 @@ impl vte::ansi::Handler for EvictionTracker<'_> {
         let cursor = &self.term.grid().cursor;
         let pending_wrap = cursor.input_needs_wrap;
         let bottom_row = cursor.point.line.0 + 1 == self.region.end as i32;
-        let character_width = crate::renderer::unicode_cell_width(character);
-        let can_wrap = self.is_full_primary_region()
+        // Cheapest checks first: the width lookup runs only for the character
+        // that wraps at the bottom row, not for every character of the output.
+        let causes_scroll = pending_wrap
             && bottom_row
+            && self.is_full_primary_region()
             && self
                 .term
                 .mode()
-                .contains(alacritty_terminal::term::TermMode::LINE_WRAP);
-        let causes_scroll = can_wrap && character_width > 0 && pending_wrap;
+                .contains(alacritty_terminal::term::TermMode::LINE_WRAP)
+            && crate::renderer::unicode_cell_width(character) > 0;
         let history_before = self.term.grid().history_size();
         self.term.input(character);
         if causes_scroll {

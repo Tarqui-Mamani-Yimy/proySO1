@@ -61,8 +61,21 @@ impl Observer {
     /// in this chunk.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<ObservedEvent> {
         let mut events = Vec::new();
+        let mut index = 0;
 
-        for &byte in bytes {
+        while index < bytes.len() {
+            if self.state == ParseState::Ground {
+                // Only ESC leaves the ground state, so plain text is skipped
+                // at memchr speed instead of byte by byte.
+                let skip = memchr::memchr(b'\x1b', &bytes[index..]).unwrap_or(bytes.len() - index);
+                self.stream_offset = self.stream_offset.saturating_add(skip as u64);
+                index += skip;
+                if index == bytes.len() {
+                    break;
+                }
+            }
+            let byte = bytes[index];
+            index += 1;
             self.stream_offset = self.stream_offset.saturating_add(1);
 
             match self.state {
@@ -249,6 +262,21 @@ fn split_once(bytes: &[u8], delimiter: u8) -> Option<(&[u8], &[u8])> {
 #[cfg(test)]
 mod tests {
     use super::{Event, MAX_OSC_PAYLOAD_BYTES, ObservedEvent, Observer, SemanticMark};
+
+    /// Mixed text, OSC, CSI, APC, lone and cancelled escapes.
+    const MIXED_STREAM: &[u8] = b"plain text\x1b]7;file://host/tmp\x1b\\more\x1b]133;A\x07\x1b[31mred\x1b_Gi=1;AAAA\x1b\\x\x1b\x1b]133;B\x1b\\\x1b]0;cancel\x18tail\x1b_Gbad\x1aend\x1b";
+
+    #[test]
+    fn plain_text_skipping_finds_the_same_events_at_every_chunk_boundary() {
+        let whole = Observer::new().feed(MIXED_STREAM);
+        assert_eq!(whole.len(), 3, "OSC 7, 133;A and 133;B");
+        for split in 0..=MIXED_STREAM.len() {
+            let mut observer = Observer::new();
+            let mut events = observer.feed(&MIXED_STREAM[..split]);
+            events.extend(observer.feed(&MIXED_STREAM[split..]));
+            assert_eq!(events, whole, "split at byte {split}");
+        }
+    }
 
     fn sequence(payload: &[u8], terminator: &[u8]) -> Vec<u8> {
         [b"\x1b]".as_slice(), payload, terminator].concat()

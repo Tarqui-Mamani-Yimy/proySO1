@@ -97,7 +97,7 @@ echo 'echo hi' | shellux
 - **Aliases** (interactive only): `alias`, `alias name=value`, `unalias name`,
   `unalias -a`.
 - **Startup file**: `$SHELLUX_RC`, else `~/.shelluxrc`.
-- **System banner** at startup: distro logo, OS, kernel, CPU, RAM, disk and
+- **System banner** at startup: the shellux lotus in coloured braille dots, then OS, kernel, CPU, RAM, disk and
   uptime. Disable it with `SHELLUX_BANNER=0`, or show it again with `sysinfo`.
 - **Terminal integration**: OSC 7 (cwd) and OSC 133 (command blocks), and the
   kitty keyboard protocol when the terminal supports it.

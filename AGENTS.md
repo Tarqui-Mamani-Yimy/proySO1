@@ -65,8 +65,8 @@ files followed; detached HEAD shows 7 hex digits; omitted outside a repository),
 and the `$`/`#` turns red after a non-zero status. Prompt and banner colours are
 used only when stdout is a terminal and `NO_COLOR` is unset or empty. After the rc
 file and before the first prompt, an interactive session prints a system banner
-(distro ASCII logo for Debian, Ubuntu, Arch, Fedora or a generic one, then
-user@host, OS, kernel, shell, terminal, CPU, RAM, disk usage of `/` and uptime;
+(the shellux lotus in braille dots, 24-bit coloured from pink to cyan on every
+distro, then, vertically centred beside it, user@host, OS, kernel, shell, terminal, CPU, RAM, disk usage of `/` and uptime;
 unreadable fields are omitted). `SHELLUX_BANNER=0`, set in the environment or the
 rc file, disables it; the `sysinfo` builtin prints it on demand.
 Aliases live only in the interactive shell (epsh stays alias-free): `alias` lists
@@ -176,7 +176,7 @@ crates/shell/
   src/history_hint.rs Ghost-text hints from history
   src/policy.rs   Opt-in `SHELLUX_POLICY` command/write policy parser and hooks
   src/prompt.rs   PS1/PS2 expansion and the default prompt (cwd, git branch, status)
-  src/sysinfo.rs  Startup system banner, distro logos and the `sysinfo` builtin
+  src/sysinfo.rs  Startup system banner, the braille lotus and the `sysinfo` builtin
   tests/repl.rs   PTY end-to-end interactive tests (rexpect)
   tests/cli.rs    Non-interactive CLI compatibility tests
 crates/terminal/

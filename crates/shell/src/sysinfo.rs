@@ -13,7 +13,7 @@ use epsh::eval::Shell;
 use nu_ansi_term::{Color, Style};
 
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
-/// Spaces between the widest logo line and the info column.
+/// Spaces between the widest lotus line and the info column.
 const LOGO_GAP: usize = 5;
 /// Width of the longest label (`Disk /:`) plus one space.
 const LABEL_WIDTH: usize = 8;
@@ -48,8 +48,6 @@ pub(crate) struct SystemInfo {
     pub user: Option<String>,
     pub host: Option<String>,
     pub os_name: Option<String>,
-    pub os_id: Option<String>,
-    pub os_id_like: Vec<String>,
     pub kernel: Option<String>,
     pub shell: String,
     pub terminal: Option<String>,
@@ -59,100 +57,109 @@ pub(crate) struct SystemInfo {
     pub uptime_seconds: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Logo {
-    Debian,
-    Ubuntu,
-    Arch,
-    Fedora,
-    Generic,
-}
-
-const DEBIAN_LOGO: &[&str] = &[
-    r"   _____",
-    r"  /  __ \",
-    r" |  /    |",
-    r" |  \___-",
-    r" -_",
-    r"   --_",
+/// The shellux lotus, drawn in braille dots (two by four per cell).
+const LOTUS: &[&str] = &[
+    "    ⠂ ⡀ ⠐⠁  ⠸⠇  ⠈⠐⠠⢀⠠",
+    " ⠐  ⡠⠊      ⢠⡄       ⠄  ⠁",
+    "   ⠊ ⠈      ⣮⢵        ⡐⡀",
+    " ⢀⠄    ⣆   ⡸⢽⢭⢇   ⣰    ⠐⡀",
+    "⠐⡀     ⡯⢷⡄⢠⢻⢽⢕⢝⡄⢠⣞⢽",
+    " ⠄     ⡯⢕⠆⣎⢝⢽⢕⢽⢱⠐⣟⢽     ⢈⠁",
+    "  ⠐⠸⡶⡤⡀⡇⢕⢸⢐⢕⢽⢕⢽⠅⡇⢽⢸⢀⢤⢶⠇⡀⠠",
+    " ⡅  ⢹⢕⠅⢱⠅⢸⢕⢕⢽⢕⢽⢕⡇⢘⡎⢘⠵⡏  ⠐",
+    " ⠐   ⢫⢂⠘⡄⠸⡐⠕⠽⠕⠽⢅⠇⢠⠃⡐⡝   ⠚",
+    " ⠲⢶⢲⢖⢂⢣⡀⠑⢄⠱⡁⠈⠁⢈⠎⡠⠊⢀⡜⡐⣖⡖⡶⠖",
+    "   ⠉⠒⢤⣀⠉⠢⠤⠕⠊⠂⠐⠑⠪⠤⠔⠉⣀⡤⠓⠉",
+    " ⠄⠄⠄⠄ ⠄⠍⠍⠍ ⠄⠤⠄⠄ ⠍⠍⠍⠄ ⠄⠄⠄⠄",
+    "   ⠁⠅⠅⠄⠁⠅⠅⠅⠄⠩⠅⠅⠅⠄⠁⠅⠅⠅⠄⠁⠁",
+    "     ⠁⠅⠅⠄⠁⠅⠅⠭⠅⠁⠅⠅⠅⠄⠁⠁",
+    "        ⠁⠅⠄⠁⠭⠅⠅⠄⠁⠅⠁",
+    "          ⠁⠅⠬⠅⠅⠁",
 ];
 
-const UBUNTU_LOGO: &[&str] = &[
-    r"          _",
-    r"      ---(_)",
-    r"  _/  ---  \",
-    r" (_) |   |",
-    r"   \  --- _/",
-    r"      ---(_)",
+/// 24-bit colour of every character of `LOTUS`, row by row (0 for blanks),
+/// from the shellux palette: neon pink, pastel pink, lilac, lavender, blue, cyan.
+const LOTUS_COLORS: &[&[u32]] = &[
+    &[
+        0x000000, 0x000000, 0x000000, 0x000000, 0xF577C4, 0x000000, 0xF96CC0, 0x000000, 0xFC61BC,
+        0xFC5FBC, 0x000000, 0x000000, 0xFC5FBC, 0xFC5FBC, 0x000000, 0x000000, 0xFC5FBB, 0xFB64BD,
+        0xF969BF, 0xF86FC1, 0xF675C3,
+    ],
+    &[
+        0x000000, 0xE78BDD, 0x000000, 0x000000, 0xF08ACB, 0xF285C9, 0x000000, 0x000000, 0x000000,
+        0x000000, 0x000000, 0x000000, 0xF773C2, 0xF773C2, 0x000000, 0x000000, 0x000000, 0x000000,
+        0x000000, 0x000000, 0x000000, 0xEF8BCD, 0x000000, 0x000000, 0xE68BE0,
+    ],
+    &[
+        0x000000, 0x000000, 0x000000, 0xE48BE5, 0x000000, 0xEA8BD8, 0x000000, 0x000000, 0x000000,
+        0x000000, 0x000000, 0x000000, 0xF285C9, 0xF285C9, 0x000000, 0x000000, 0x000000, 0x000000,
+        0x000000, 0x000000, 0x000000, 0x000000, 0xE28BE8, 0xDF8BEE,
+    ],
+    &[
+        0x000000, 0xD08BFE, 0xD78BFF, 0x000000, 0x000000, 0x000000, 0x000000, 0xE78BDE, 0x000000,
+        0x000000, 0x000000, 0xEC8BD4, 0xEC8BD4, 0xEC8BD4, 0xEC8BD4, 0x000000, 0x000000, 0x000000,
+        0xE58BE1, 0x000000, 0x000000, 0x000000, 0x000000, 0xD38BFE, 0xCD8BFE,
+    ],
+    &[
+        0xB48BFB, 0xBB8BFC, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0xE08BED, 0xE38BE5,
+        0xE68BE1, 0xE78BDE, 0xE88BDC, 0xE88BDB, 0xE88BDB, 0xE88BDD, 0xE68BDF, 0xE58BE2, 0xE28BE9,
+        0xDE8BF1,
+    ],
+    &[
+        0x000000, 0xA58CFA, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0xD58BF2, 0xDE8BEC,
+        0xE28BE6, 0xE58BE0, 0xE88BDB, 0xE98BD9, 0xE98BDA, 0xE78BDD, 0xE48BE3, 0xE18BE9, 0xDA8BEF,
+        0xD18BF4, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0xA18DFA, 0x9A90FB,
+    ],
+    &[
+        0x000000, 0x000000, 0x9591FB, 0x9E8FFA, 0xA78CF8, 0xB18BF5, 0xBC8BF3, 0xC78BEE, 0xD38BE8,
+        0xDB8BE1, 0xE18BDA, 0xE68BD5, 0xE98BD3, 0xE88BD4, 0xE48BD8, 0xDE8BDE, 0xD78BE5, 0xCD8BEB,
+        0xC28BF0, 0xB78BF4, 0xAC8BF6, 0xA38DF9, 0x9990FB, 0x9193FC, 0x8995FD,
+    ],
+    &[
+        0x000000, 0x74A0FE, 0x000000, 0x000000, 0x8C94FD, 0x9491FC, 0x9C8FFB, 0xA38CFA, 0xA88BFA,
+        0xA98BFA, 0xA88BFA, 0xA88BFA, 0xA88BFA, 0xA88BFA, 0xA88BFA, 0xA98BFA, 0xA98BFA, 0xA68BFA,
+        0xA08EFB, 0x9890FC, 0x9093FC, 0x8896FD, 0x000000, 0x000000, 0x70A6FD,
+    ],
+    &[
+        0x000000, 0x5BC3F7, 0x000000, 0x000000, 0x000000, 0x7D99FE, 0x8696FD, 0x8F93FD, 0x9790FC,
+        0x9B8FFB, 0x9D8EFB, 0x9F8EFB, 0xA08DFB, 0x9F8EFB, 0x9E8EFB, 0x9C8FFB, 0x9A8FFB, 0x9392FC,
+        0x8B95FD, 0x8298FE, 0x799DFE, 0x000000, 0x000000, 0x000000, 0x57C8F6,
+    ],
+    &[
+        0x000000, 0x4ED5F4, 0x4ADAF2, 0x53CFF5, 0x5BC4F7, 0x64B9F9, 0x6EADFB, 0x78A2FC, 0x8198FE,
+        0x8796FD, 0x8A95FD, 0x8C94FD, 0x8D94FD, 0x8D94FD, 0x8B95FD, 0x8896FD, 0x8597FE, 0x7D9DFD,
+        0x73A8FC, 0x69B3FA, 0x60BEF8, 0x57CAF6, 0x4ED5F4, 0x4BDAF3, 0x52CFF5,
+    ],
+    &[
+        0x000000, 0x000000, 0x000000, 0x58C7F6, 0x51D1F4, 0x4BDAF2, 0x54CFF4, 0x5DC4F6, 0x67B8F8,
+        0x6CB3F9, 0x6EB1F9, 0x70B0F9, 0x71AFF9, 0x71B0F9, 0x6FB1F9, 0x6DB2F9, 0x6AB4F9, 0x62BEF7,
+        0x58CAF5, 0x4FD5F3, 0x4ED6F3, 0x55CCF5, 0x5CC2F7,
+    ],
+    &[
+        0x000000, 0x8499FF, 0x799BFF, 0x71A5FD, 0x69AFFB, 0x000000, 0x5BC4F7, 0x55CDF5, 0x4FD6F3,
+        0x4FD7F3, 0x000000, 0x51D5F3, 0x52D4F3, 0x52D4F3, 0x51D5F3, 0x000000, 0x4ED8F3, 0x52D2F4,
+        0x58C8F6, 0x5FBFF8, 0x000000, 0x6DAAFC, 0x75A0FE, 0x7E9AFF, 0x8A98FF,
+    ],
+    &[
+        0x000000, 0x000000, 0x000000, 0x61BBF9, 0x61BBF9, 0x61BBF9, 0x61BBF9, 0x61BBF9, 0x62BAF9,
+        0x62BAF9, 0x63BAF9, 0x63BAF9, 0x63BAF9, 0x63BAF9, 0x63BAF9, 0x62BAF9, 0x62BAF9, 0x62BBF9,
+        0x61BBF9, 0x61BBF9, 0x61BBF9, 0x61BBF9, 0x61BBF9, 0x61BBF9,
+    ],
+    &[
+        0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x7A9BFF, 0x7A9BFF, 0x7A9BFF, 0x7A9BFF,
+        0x7B9BFF, 0x7B9AFF, 0x7B9AFF, 0x7B9AFF, 0x7B9AFF, 0x7B9AFF, 0x7B9AFF, 0x7B9BFF, 0x7A9BFF,
+        0x7A9BFF, 0x7A9BFF, 0x7A9BFF,
+    ],
+    &[
+        0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x9F94FF,
+        0x9F94FF, 0x9F94FF, 0x9F94FF, 0x9F94FF, 0x9F94FF, 0x9F94FF, 0x9F94FF, 0x9F94FF, 0x9F94FF,
+        0x9F94FF,
+    ],
+    &[
+        0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000,
+        0x000000, 0xC48EFF, 0xC48EFF, 0xC48EFF, 0xC48EFF, 0xC48EFF, 0xC48EFF,
+    ],
 ];
-
-const ARCH_LOGO: &[&str] = &[
-    r"      /\",
-    r"     /  \",
-    r"    /\   \",
-    r"   /      \",
-    r"  /   ,,   \",
-    r" /   |  |  -\",
-    r"/_-''    ''-_\",
-];
-
-const FEDORA_LOGO: &[&str] = &[
-    r"      _____",
-    r"     /   __)\",
-    r"     |  /  \ \",
-    r"  ___|  |__/ /",
-    r" / (_    _)_/",
-    r"/ /  |  |",
-    r"\ \__/  |",
-    r" \(_____/",
-];
-
-const GENERIC_LOGO: &[&str] = &[
-    r"   /\",
-    r"  /  \",
-    r" /    \",
-    r"/  /\  \",
-    r"\  \/  /",
-    r" \    /",
-    r"  \  /",
-    r"   \/",
-];
-
-impl Logo {
-    /// Pick a logo from os-release `ID`, then each `ID_LIKE` entry in order.
-    pub(crate) fn select(id: Option<&str>, id_like: &[String]) -> Logo {
-        id.into_iter()
-            .chain(id_like.iter().map(String::as_str))
-            .find_map(|candidate| match candidate {
-                "debian" => Some(Logo::Debian),
-                "ubuntu" => Some(Logo::Ubuntu),
-                "arch" => Some(Logo::Arch),
-                "fedora" => Some(Logo::Fedora),
-                _ => None,
-            })
-            .unwrap_or(Logo::Generic)
-    }
-
-    fn lines(self) -> &'static [&'static str] {
-        match self {
-            Logo::Debian => DEBIAN_LOGO,
-            Logo::Ubuntu => UBUNTU_LOGO,
-            Logo::Arch => ARCH_LOGO,
-            Logo::Fedora => FEDORA_LOGO,
-            Logo::Generic => GENERIC_LOGO,
-        }
-    }
-
-    fn color(self) -> Color {
-        match self {
-            Logo::Debian => Color::Red,
-            Logo::Ubuntu => Color::Yellow,
-            Logo::Arch => Color::Cyan,
-            Logo::Fedora => Color::Blue,
-            Logo::Generic => Color::Green,
-        }
-    }
-}
 
 fn unquote(value: &str) -> &str {
     let value = value.trim();
@@ -292,8 +299,6 @@ impl SystemInfo {
             user: var("USER").or_else(|| var("LOGNAME")),
             host: sources.hostname.clone().filter(|host| !host.is_empty()),
             os_name: os.pretty_name,
-            os_id: os.id,
-            os_id_like: os.id_like,
             kernel: sources.kernel.clone().filter(|kernel| !kernel.is_empty()),
             shell: format!("shellux {}", env!("CARGO_PKG_VERSION")),
             terminal,
@@ -305,18 +310,47 @@ impl SystemInfo {
     }
 }
 
+/// Accent of `user@host`: the neon pink at the top of the lotus.
+const NAME_COLOR: u32 = 0xFF55B8;
+/// Accent of the field labels: the cyan of the lotus leaves.
+const LABEL_COLOR: u32 = 0x48DDF2;
+
+fn rgb(value: u32) -> Color {
+    Color::Rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
+}
+
+/// Paint each dot of one lotus line with its own 24-bit colour.
+fn paint_lotus_line(line: &str, colors: Option<&[u32]>) -> String {
+    let mut out = String::new();
+    for (index, ch) in line.chars().enumerate() {
+        match colors.and_then(|colors| colors.get(index)) {
+            Some(&value) if ch != ' ' => {
+                out.push_str(
+                    &Style::new()
+                        .fg(rgb(value))
+                        .paint(ch.to_string())
+                        .to_string(),
+                );
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// Render the logo-left / info-right banner. Alignment is computed on the
 /// plain text, so `color` only adds ANSI styling around the same characters.
 pub(crate) fn render_banner(info: &SystemInfo, color: bool) -> String {
-    let logo = Logo::select(info.os_id.as_deref(), &info.os_id_like);
-    let accent = Style::new().fg(logo.color()).bold();
-    let paint = |text: &str| {
+    let styled = |style: Style, text: &str| {
         if color && !text.is_empty() {
-            accent.paint(text).to_string()
+            style.paint(text).to_string()
         } else {
             text.to_string()
         }
     };
+    let name_style = Style::new().fg(rgb(NAME_COLOR)).bold();
+    let label_style = Style::new().fg(rgb(LABEL_COLOR)).bold();
+    let paint = |text: &str| styled(name_style, text);
 
     let mut rows = Vec::new();
     let title = match (&info.user, &info.host) {
@@ -344,27 +378,33 @@ pub(crate) fn render_banner(info: &SystemInfo, color: bool) -> String {
     for (label, value) in fields {
         if let Some(value) = value {
             let padding = " ".repeat(LABEL_WIDTH.saturating_sub(label.len()));
-            rows.push(format!("{}{padding}{}", paint(label), value.trim()));
+            rows.push(format!(
+                "{}{padding}{}",
+                styled(label_style, label),
+                value.trim()
+            ));
         }
     }
 
-    let logo_lines = logo.lines();
-    let width = logo_lines
+    let width = LOTUS
         .iter()
         .map(|line| line.chars().count())
         .max()
         .unwrap_or(0);
+    // Centre the info column against the taller lotus.
+    let top = LOTUS.len().saturating_sub(rows.len()) / 2;
     let mut out = String::new();
-    for index in 0..logo_lines.len().max(rows.len()) {
-        let art = logo_lines.get(index).copied().unwrap_or("").trim_end();
-        match rows.get(index) {
-            Some(row) => {
-                let padding = width - art.chars().count() + LOGO_GAP;
-                out.push_str(&paint(art));
-                out.push_str(&" ".repeat(padding));
-                out.push_str(row);
-            }
-            None => out.push_str(&paint(art)),
+    for index in 0..LOTUS.len().max(top + rows.len()) {
+        let art = LOTUS.get(index).copied().unwrap_or("");
+        let row = index.checked_sub(top).and_then(|row| rows.get(row));
+        if color {
+            out.push_str(&paint_lotus_line(art, LOTUS_COLORS.get(index).copied()));
+        } else {
+            out.push_str(art);
+        }
+        if let Some(row) = row {
+            out.push_str(&" ".repeat(width - art.chars().count() + LOGO_GAP));
+            out.push_str(row);
         }
         out.push('\n');
     }
@@ -660,22 +700,47 @@ mod tests {
     }
 
     #[test]
-    fn sysinfo_selects_logo_from_id_then_id_like() {
-        let like = |values: &[&str]| values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
-        assert_eq!(Logo::select(Some("debian"), &[]), Logo::Debian);
-        assert_eq!(
-            Logo::select(Some("ubuntu"), &like(&["debian"])),
-            Logo::Ubuntu
+    fn sysinfo_draws_the_shellux_lotus_on_every_distro() {
+        assert_eq!(LOTUS.len(), LOTUS_COLORS.len());
+        for (line, colors) in LOTUS.iter().zip(LOTUS_COLORS) {
+            assert_eq!(line.chars().count(), colors.len(), "{line:?}");
+        }
+        let debian = render_banner(
+            &SystemInfo::from_sources(&fixture_sources(), &fixture_env),
+            false,
         );
-        assert_eq!(Logo::select(Some("arch"), &[]), Logo::Arch);
-        assert_eq!(Logo::select(Some("fedora"), &[]), Logo::Fedora);
-        assert_eq!(
-            Logo::select(Some("linuxmint"), &like(&["ubuntu", "debian"])),
-            Logo::Ubuntu
+        let mut arch_sources = fixture_sources();
+        arch_sources.os_release = Some("ID=arch\nPRETTY_NAME=\"Arch Linux\"\n".to_string());
+        let arch = render_banner(
+            &SystemInfo::from_sources(&arch_sources, &fixture_env),
+            false,
         );
-        assert_eq!(Logo::select(Some("manjaro"), &like(&["arch"])), Logo::Arch);
-        assert_eq!(Logo::select(Some("macos"), &[]), Logo::Generic);
-        assert_eq!(Logo::select(None, &[]), Logo::Generic);
+        let unknown = render_banner(
+            &SystemInfo::from_sources(&Sources::default(), &no_env),
+            false,
+        );
+        for banner in [&debian, &arch, &unknown] {
+            let lines = banner.lines().collect::<Vec<_>>();
+            assert!(lines.len() >= LOTUS.len(), "{banner}");
+            for (line, art) in lines.iter().zip(LOTUS) {
+                let rest = line.strip_prefix(art).expect("lotus line first");
+                assert!(rest.is_empty() || rest.starts_with(' '), "{line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn sysinfo_colors_the_lotus_with_its_own_24_bit_palette() {
+        let info = SystemInfo::from_sources(&fixture_sources(), &fixture_env);
+        let colored = render_banner(&info, true);
+        let (row, column) = LOTUS
+            .iter()
+            .enumerate()
+            .find_map(|(row, line)| line.chars().position(|c| c != ' ').map(|col| (row, col)))
+            .unwrap();
+        let rgb = LOTUS_COLORS[row][column];
+        let expected = format!("38;2;{};{};{}", rgb >> 16, (rgb >> 8) & 0xff, rgb & 0xff);
+        assert!(colored.contains(&expected), "{colored:?}");
     }
 
     #[test]
@@ -687,7 +752,6 @@ mod tests {
             info.os_name.as_deref(),
             Some("Debian GNU/Linux 13 (trixie)")
         );
-        assert_eq!(info.os_id.as_deref(), Some("debian"));
         assert_eq!(info.kernel.as_deref(), Some("6.12.113+deb13-amd64"));
         assert_eq!(info.shell, format!("shellux {}", env!("CARGO_PKG_VERSION")));
         assert_eq!(info.terminal.as_deref(), Some("nulix"));
@@ -712,7 +776,14 @@ mod tests {
         let info = SystemInfo::from_sources(&fixture_sources(), &fixture_env);
         let banner = render_banner(&info, false);
         let lines = banner.lines().collect::<Vec<_>>();
-        let column = lines[0].find("yimy@localhost").expect("title line");
+        let first = lines
+            .iter()
+            .position(|line| line.contains("yimy@localhost"))
+            .expect("title line");
+        let lines = &lines[first..];
+        // Columns count characters: each braille dot cell is three bytes.
+        let tail = |line: &str, column: usize| line.chars().skip(column).collect::<String>();
+        let column = lines[0].chars().count() - "yimy@localhost".len();
         assert!(column > 0);
         let expected = [
             "yimy@localhost",
@@ -728,10 +799,11 @@ mod tests {
         ];
         assert!(lines.len() >= expected.len());
         for (line, info) in lines.iter().zip(expected) {
-            assert_eq!(&line[column..], info, "line {line:?}");
+            assert_eq!(tail(line, column), info, "line {line:?}");
         }
-        // The logo occupies the left column of the first line.
-        assert!(!lines[0][..column].trim().is_empty());
+        // The lotus occupies the left column of the title line.
+        let art = lines[0].chars().take(column).collect::<String>();
+        assert!(!art.trim().is_empty());
         assert!(banner.ends_with('\n'));
         assert!(!banner.contains('\u{1b}'));
         assert!(banner.lines().all(|line| line == line.trim_end()));

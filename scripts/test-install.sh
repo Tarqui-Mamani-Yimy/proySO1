@@ -31,7 +31,7 @@ done
 check "shellux tarball contents" \
     "[ \"\$(tr '\n' ' ' < $SCRATCH/shellux.list)\" = 'LICENSE LICENSE-epsh README.md bin/epsh bin/shellux ' ]"
 check "nulix tarball contents" \
-    "[ \"\$(tr '\n' ' ' < $SCRATCH/nulix.list)\" = 'LICENSE README.md bin/nulix bin/nulix-server bin/nulixctl nulix.conf.example ' ]"
+    "[ \"\$(tr '\n' ' ' < $SCRATCH/nulix.list)\" = 'LICENSE README.md bin/nulix bin/nulix-server bin/nulixctl nulix.conf.example share/applications/nulix.desktop share/icons/hicolor/scalable/apps/nulix.svg ' ]"
 check "checksum files match" \
     "(cd $DIST && for f in *.sha256; do want=\$(cut -d ' ' -f 1 \$f); got=\$( (sha256sum \${f%.sha256} 2>/dev/null || shasum -a 256 \${f%.sha256}) | cut -d ' ' -f 1); [ \"\$want\" = \"\$got\" ] || exit 1; done)"
 
@@ -47,6 +47,17 @@ check "install nulix" "install_pkg nulix $PREFIX $DIST > $SCRATCH/nulix.log 2>&1
 for bin in nulix nulix-server nulixctl; do
     check "installed $bin --help" "$PREFIX/bin/$bin --help > /dev/null 2>&1"
 done
+DESKTOP=$PREFIX/share/applications/nulix.desktop
+check "nulix appears in the applications menu" \
+    "[ -f $DESKTOP ] && grep -qx 'Icon=nulix' $DESKTOP && grep -qx 'StartupWMClass=nulix' $DESKTOP"
+check "menu entry runs the installed binary by its absolute path" \
+    "grep -qx 'Exec=$PREFIX/bin/nulix' $DESKTOP && grep -qx 'Exec=$PREFIX/bin/nulix up' $DESKTOP"
+check "nulix icon is installed" "[ -f $PREFIX/share/icons/hicolor/scalable/apps/nulix.svg ]"
+check "install reports the menu entry" "grep -q 'applications menu' $SCRATCH/nulix.log"
+SPACED="$SCRATCH/with space"
+check "install into a prefix with a space" "install_pkg nulix '$SPACED' $DIST > $SCRATCH/spaced.log 2>&1"
+check "a spaced prefix is quoted in the menu entry" \
+    "grep -qx 'Exec=\"$SPACED/bin/nulix\"' '$SPACED/share/applications/nulix.desktop'"
 
 # A tampered checksum installs nothing.
 cp -R "$DIST" "$SCRATCH/bad"
@@ -124,7 +135,7 @@ if [ "$TARGET" = x86_64-unknown-linux-gnu ]; then
     check "shellux-bin installs its files" \
         "[ -x $SCRATCH/aur-pkg-shellux/usr/bin/shellux ] && [ -x $SCRATCH/aur-pkg-shellux/usr/bin/epsh ] && [ -f $SCRATCH/aur-pkg-shellux/usr/share/licenses/shellux-bin/LICENSE-epsh ]"
     check "nulix-bin installs its files" \
-        "[ -x $SCRATCH/aur-pkg-nulix/usr/bin/nulix ] && [ -x $SCRATCH/aur-pkg-nulix/usr/bin/nulixctl ] && [ -f $SCRATCH/aur-pkg-nulix/usr/share/doc/nulix/nulix.conf.example ]"
+        "[ -x $SCRATCH/aur-pkg-nulix/usr/bin/nulix ] && [ -x $SCRATCH/aur-pkg-nulix/usr/bin/nulixctl ] && [ -f $SCRATCH/aur-pkg-nulix/usr/share/doc/nulix/nulix.conf.example ] && grep -qx 'Exec=nulix' $SCRATCH/aur-pkg-nulix/usr/share/applications/nulix.desktop && [ -f $SCRATCH/aur-pkg-nulix/usr/share/icons/hicolor/scalable/apps/nulix.svg ]"
 fi
 
 if [ "$failures" -ne 0 ]; then

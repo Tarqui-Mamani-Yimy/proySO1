@@ -360,7 +360,12 @@ Releases ship two packages per target (`x86_64-unknown-linux-gnu` today;
 tests pass): `shellux-X.Y.Z-TARGET.tar.gz` (`bin/shellux`, `bin/epsh`,
 `LICENSE`, `LICENSE-epsh`, `README.md`) and `nulix-X.Y.Z-TARGET.tar.gz`
 (`bin/nulix`, `bin/nulix-server`, `bin/nulixctl`, `LICENSE`, `README.md`,
-`nulix.conf.example`), each with a `.sha256` file. `scripts/package.sh` builds and
+`nulix.conf.example`, `share/applications/nulix.desktop` and
+`share/icons/hicolor/scalable/apps/nulix.svg`, both from `packaging/linux/`),
+each with a `.sha256` file. The desktop entry lists nulix in application menus
+with the lotus icon and a `nulix up` action; the window's Wayland `app_id` and
+X11 `WM_CLASS` are `nulix` (`startup.rs` `APP_ID`, kept equal to
+`StartupWMClass` by a test) so desktops show that icon for open windows. `scripts/package.sh` builds and
 packages them (`VERSION`, `OUT`, `SKIP_BUILD=1`); X.Y.Z is the `shellux` crate version.
 `.github/workflows/ci.yml` runs `make ci` and the install test on Linux (macOS is
 left out until its port lands); `.github/workflows/release.yml` runs on
@@ -369,7 +374,11 @@ creates the GitHub Release with `gh`.
 `install.sh` (`PACKAGE=shellux|nulix`, `VERSION`, `PREFIX`, `REPO`, `BASE_URL`)
 downloads the matching tarball, refuses a checksum mismatch or an unsupported
 platform, explains when a release has no macOS build, and installs into
-`$PREFIX/bin` (default `~/.local/bin`).
+`$PREFIX/bin` (default `~/.local/bin`). For nulix it also installs the menu
+entry and icon under `$PREFIX/share`, rewriting `Exec=` to the installed
+binary's absolute path (double-quoted when it has blanks; plain `nulix` when it
+holds a character that cannot be quoted, such as `"` or `%`), and refreshes the
+desktop and icon caches when those tools exist.
 `scripts/render-packaging.sh VERSION DIST OUT` fills the Homebrew formulas
 (`packaging/homebrew/*.rb.in`; `nulix` depends on `shellux`) and the AUR
 `shellux-bin` / `nulix-bin` PKGBUILDs plus `.SRCINFO` with a release's checksums;

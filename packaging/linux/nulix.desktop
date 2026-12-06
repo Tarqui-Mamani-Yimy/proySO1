@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=nulix
+GenericName=Terminal
+Comment=GPU terminal with panes, command blocks and a friendly mode
+Exec=nulix
+Icon=nulix
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=shell;prompt;command;commandline;cmd;terminal;
+StartupNotify=true
+StartupWMClass=nulix
+Actions=up;
+
+[Desktop Action up]
+Name=Open in friendly mode (nulix up)
+Exec=nulix up

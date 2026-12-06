@@ -187,6 +187,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn window_app_id_matches_the_desktop_entry() {
+        let desktop = include_str!("../../../packaging/linux/nulix.desktop");
+        assert!(
+            desktop
+                .lines()
+                .any(|line| line == format!("StartupWMClass={}", startup::APP_ID)),
+            "desktops pair the window with nulix.desktop (and its icon) by this id"
+        );
+    }
+
+    #[test]
     fn failed_new_tab_spawn_rolls_back_the_empty_tab() {
         use nulix::layout::{CellSize, TabSet};
         let mut tabs = TabSet::new(Rect::new(0, 0, 800, 600), CellSize::new(10, 10), 4, 5, 3);

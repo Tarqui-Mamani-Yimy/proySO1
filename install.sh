@@ -94,6 +94,10 @@ main() {
         echo "Installed $PREFIX/bin/$name"
     done
 
+    if [ -f "$tmp/$stem/share/applications/nulix.desktop" ]; then
+        install_menu_entry "$tmp/$stem"
+    fi
+
     case ":$PATH:" in
         *":$PREFIX/bin:"*) ;;
         *) echo "Add $PREFIX/bin to your PATH to run the installed commands." ;;
@@ -101,6 +105,44 @@ main() {
     if [ "$PACKAGE" = nulix ] && ! command -v shellux >/dev/null 2>&1 && [ ! -x "$PREFIX/bin/shellux" ]; then
         echo "Nulix starts shellux by default; install it with PACKAGE=shellux, or set shell = ... in ~/.config/nulix/nulix.conf."
     fi
+}
+
+# install_menu_entry DIR: installs nulix's desktop entry and icon under
+# $PREFIX/share so desktop menus and launchers list it. Exec= is rewritten to the
+# installed binary's absolute path, because $PREFIX/bin is often missing from
+# the PATH that graphical sessions start applications with.
+install_menu_entry() {
+    apps=$PREFIX/share/applications
+    icons=$PREFIX/share/icons/hicolor/scalable/apps
+    mkdir -p "$apps" "$icons" || die "cannot write to $PREFIX/share"
+    nulix_bin=$PREFIX/bin/nulix
+    case $nulix_bin in
+        *[!A-Za-z0-9/._+-]*)
+            case $nulix_bin in
+                *[\"\`\$\\%]*) exec_path=nulix ;; # cannot be quoted safely; rely on PATH
+                *) exec_path="\"$nulix_bin\"" ;;
+            esac ;;
+        *) exec_path=$nulix_bin ;;
+    esac
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+            Exec=nulix*) printf 'Exec=%s%s\n' "$exec_path" "${line#Exec=nulix}" ;;
+            *) printf '%s\n' "$line" ;;
+        esac
+    done < "$1/share/applications/nulix.desktop" > "$apps/.nulix.desktop.new.$$" &&
+        cp "$1/share/icons/hicolor/scalable/apps/nulix.svg" "$icons/.nulix.svg.new.$$" &&
+        mv -f "$apps/.nulix.desktop.new.$$" "$apps/nulix.desktop" &&
+        mv -f "$icons/.nulix.svg.new.$$" "$icons/nulix.svg" || {
+        rm -f "$apps/.nulix.desktop.new.$$" "$icons/.nulix.svg.new.$$"
+        die "cannot install the nulix menu entry under $PREFIX/share"
+    }
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$apps" >/dev/null 2>&1 || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -f "$PREFIX/share/icons/hicolor/index.theme" ]; then
+        gtk-update-icon-cache -q "$PREFIX/share/icons/hicolor" >/dev/null 2>&1 || true
+    fi
+    echo "Installed $apps/nulix.desktop: nulix is listed in the applications menu"
 }
 
 main "$@"

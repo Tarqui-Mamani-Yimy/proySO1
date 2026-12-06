@@ -3,6 +3,25 @@
 
 use super::*;
 
+/// Application id of the window: Wayland `app_id` and X11 `WM_CLASS`. Desktops
+/// match it against `StartupWMClass` in `packaging/linux/nulix.desktop` to show
+/// the nulix icon for the open window.
+pub(super) const APP_ID: &str = "nulix";
+
+fn window_attributes() -> WindowAttributes {
+    let attributes = WindowAttributes::default().with_title("nulix");
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
+    let attributes = {
+        use winit::platform::{wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11};
+        let attributes = WindowAttributesExtWayland::with_name(attributes, APP_ID, APP_ID);
+        WindowAttributesExtX11::with_name(attributes, APP_ID, APP_ID)
+    };
+    attributes
+}
+
 impl TerminalWindow {
     /// `session_socket` selects client mode: no local PTYs, models or control
     /// listener; the window attaches to that session server instead.
@@ -65,7 +84,7 @@ impl TerminalWindow {
     pub(super) fn initialize(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         let window = Arc::new(
             event_loop
-                .create_window(WindowAttributes::default().with_title("nulix"))
+                .create_window(window_attributes())
                 .map_err(|e| format!("could not create nulix window: {e}"))?,
         );
         window.set_ime_allowed(true);

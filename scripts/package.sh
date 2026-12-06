@@ -4,6 +4,8 @@
 #   shellux-VERSION-TARGET.tar.gz  bin/shellux bin/epsh LICENSE LICENSE-epsh README.md
 #   nulix-VERSION-TARGET.tar.gz    bin/nulix bin/nulix-server bin/nulixctl LICENSE
 #                                  README.md nulix.conf.example
+#                                  share/applications/nulix.desktop (menu entry)
+#                                  share/icons/hicolor/scalable/apps/nulix.svg
 #
 # Each tarball gets a matching .sha256 file. Used by CI (release.yml) and locally.
 # Environment: VERSION (default: the shellux crate version), OUT (default: dist/),
@@ -48,6 +50,7 @@ package() {
             rm -rf "$stage"
             exit 1
         fi
+        mkdir -p "$(dirname "$stage/$stem/$dest")"
         cp "$src" "$stage/$stem/$dest"
     done
     chmod 0755 "$stage/$stem"/bin/*
@@ -71,4 +74,6 @@ package nulix \
     "$BIN_DIR/nulixctl:bin/nulixctl" \
     "$ROOT/LICENSE:LICENSE" \
     "$ROOT/README.md:README.md" \
-    "$ROOT/docs/nulix.conf.example:nulix.conf.example"
+    "$ROOT/docs/nulix.conf.example:nulix.conf.example" \
+    "$ROOT/packaging/linux/nulix.desktop:share/applications/nulix.desktop" \
+    "$ROOT/packaging/linux/nulix.svg:share/icons/hicolor/scalable/apps/nulix.svg"

@@ -41,6 +41,12 @@ The script downloads the release tarball for your platform, refuses it if the
 SHA-256 checksum does not match, and installs into `~/.local/bin`. Make sure
 that directory is on your `PATH`.
 
+The nulix package also adds nulix to your desktop's applications menu, with
+its lotus icon and a second action that opens it in friendly mode (`nulix up`):
+`~/.local/share/applications/nulix.desktop` runs the installed binary by its
+absolute path, so the menu entry works even when `~/.local/bin` is not on the
+`PATH` of your graphical session.
+
 | Variable | Meaning | Default |
 |----------|---------|---------|
 | `PACKAGE` | `shellux` or `nulix` | `shellux` |
@@ -54,7 +60,10 @@ exists, build from source.
 
 ### From source
 
-Requires a recent stable Rust toolchain.
+Requires a recent stable Rust toolchain. A source build does not add a menu
+entry; to get one, copy `packaging/linux/nulix.desktop` to
+`~/.local/share/applications/` and `packaging/linux/nulix.svg` to
+`~/.local/share/icons/hicolor/scalable/apps/`, with `nulix` on your `PATH`.
 
 ```sh
 git clone https://github.com/Tarqui-Mamani-Yimy/proySO1.git

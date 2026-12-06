@@ -68,7 +68,9 @@ impl ApplicationHandler<UserEvent> for TerminalWindow {
                 if self.occluded {
                     return;
                 }
-                match self.draw() {
+                let drawn = self.draw();
+                self.last_frame_at = Instant::now();
+                match drawn {
                     Ok(FrameRecovery::RetryAfter(delay)) => {
                         self.retry_redraw_at = Some(Instant::now() + delay)
                     }

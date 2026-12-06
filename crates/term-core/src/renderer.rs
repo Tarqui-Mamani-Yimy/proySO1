@@ -525,6 +525,34 @@ pub fn styled_lines(rows: &[Vec<RenderCell>]) -> Vec<Vec<StyledRun>> {
         .collect()
 }
 
+/// Frame interval kept while a flood of PTY output is applied (60 frames a second).
+pub const OUTPUT_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
+/// Output applied per pass at least, even when the next frame is already due.
+pub const MIN_OUTPUT_BUDGET: Duration = Duration::from_millis(2);
+
+/// Time to spend applying PTY output now: what is left until the next frame
+/// after `last_frame`, so output is applied while the GPU waits for vsync
+/// instead of after it, and never less than [`MIN_OUTPUT_BUDGET`].
+pub fn output_budget(last_frame: Instant, now: Instant) -> Duration {
+    (last_frame + OUTPUT_FRAME_INTERVAL)
+        .saturating_duration_since(now)
+        .max(MIN_OUTPUT_BUDGET)
+}
+
+/// Runs `step` until it reports an empty queue (`false`) or `budget` is spent,
+/// always running it at least once. Returns true when the budget ran out, so
+/// the caller draws a frame and continues with the rest of the output later
+/// instead of applying a whole flood of output before the next frame.
+pub fn drain_within_budget(budget: Duration, mut step: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    while step() {
+        if start.elapsed() >= budget {
+            return true;
+        }
+    }
+    false
+}
+
 #[derive(Default)]
 pub struct WakeupGate(AtomicBool);
 impl WakeupGate {
@@ -1190,6 +1218,43 @@ mod tests {
         assert_eq!(lines[0].len(), 2);
         assert_eq!(lines[0][1].foreground, [0, 255, 0]);
         assert!(lines[0][1].bold);
+    }
+
+    #[test]
+    fn output_budget_fills_the_time_until_the_next_frame() {
+        let frame = Instant::now();
+        assert_eq!(output_budget(frame, frame), OUTPUT_FRAME_INTERVAL);
+        assert_eq!(
+            output_budget(frame, frame + Duration::from_millis(10)),
+            OUTPUT_FRAME_INTERVAL - Duration::from_millis(10)
+        );
+        assert_eq!(
+            output_budget(frame, frame + Duration::from_secs(1)),
+            MIN_OUTPUT_BUDGET,
+            "a late frame still applies some output first"
+        );
+    }
+
+    #[test]
+    fn output_drain_stops_when_the_frame_budget_runs_out() {
+        let mut steps = 0;
+        let ran_out = drain_within_budget(Duration::ZERO, || {
+            steps += 1;
+            true
+        });
+        assert!(ran_out, "a spent budget leaves output for the next frame");
+        assert_eq!(steps, 1, "at least one chunk is applied per frame");
+
+        let mut queued = 3;
+        let ran_out = drain_within_budget(Duration::from_secs(60), || {
+            if queued == 0 {
+                return false;
+            }
+            queued -= 1;
+            true
+        });
+        assert!(!ran_out, "an emptied queue is not reported as left over");
+        assert_eq!(queued, 0);
     }
 
     #[test]

@@ -64,7 +64,7 @@ use nulix::{
     renderer::{
         BlockDecorationColor, ExitPollBackoff, ExitPollDecision, FrameRecovery, SurfaceFailure,
         SurfaceRetryBackoff, WakeupGate, WheelAccumulator, collect_glyph_positions, grid_size,
-        project_terminal_metrics, unicode_cell_width,
+        project_terminal_metrics,
     },
     selection::{PointerAction, PointerButton, PointerState, SelectionGesture, SelectionRouter},
     session::{
@@ -113,6 +113,8 @@ struct TerminalWindow {
     retry_redraw_at: Option<Instant>,
     /// Up mode: next redraw that advances running cards' elapsed time.
     running_tick_at: Option<Instant>,
+    /// When the last frame was drawn; PTY output fills the time until the next.
+    last_frame_at: Instant,
     occluded: bool,
     redraw_pending: bool,
     cursor_position: PhysicalPosition<f64>,

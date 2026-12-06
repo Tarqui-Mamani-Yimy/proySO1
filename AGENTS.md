@@ -654,9 +654,16 @@ monotonic across trees. Tab navigation wraps; closing the active tab selects the
 its index, or the previous final tab when the removed tab was last.
 
 Each pane owns one PTY, VT `Model`, view state, and wakeup gate;
-PTY output notifications carry its globally unique `PaneId`. Shaped glyphs are cached
-by content (character, colour, bold, cell width) once per window and shared by every
-cell and pane; chrome, help and card-meta text runs are cached the same way. Both
+PTY output notifications carry its globally unique `PaneId`. The PTY reader hands
+output over in 64 KiB chunks through a queue of at most 16 chunks (1 MiB); when the
+window falls behind the reader stops reading, so the child blocks in `write` and a
+command such as `cat` takes as long as the window needs to apply its output. The
+window applies a pane's output until its next frame is due (60 frames a second,
+at least 2 ms per pass) and continues after drawing, so a flood of output scrolls
+by instead of freezing the window. Shaped glyphs are cached by content
+(character, bold, cell width) once per window and shared by every cell and pane;
+the colour is applied when drawing, so many-coloured output reuses one shaped
+glyph per character. Chrome, help and card-meta text runs are cached by text and colour. Both
 caches drop everything when font metrics change and are trimmed to their bound
 (4096 glyphs, 256 runs) by least-recent use, keeping what the last frame showed.
 Classic mode skips default-background cell rects unless a kitty image sits beneath

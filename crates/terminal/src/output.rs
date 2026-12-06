@@ -6,13 +6,29 @@ use super::*;
 impl TerminalWindow {
     pub(super) fn receive_output(&mut self, pane_id: PaneId, event_loop: &ActiveEventLoop) {
         let mut changed = false;
-        if let Some(pane) = self.panes.get_mut(&pane_id) {
-            for bytes in pane.pty.drain_output() {
-                changed = true;
+        // A flood of output is applied in passes that end when the next frame
+        // is due, so it scrolls by smoothly instead of freezing the window.
+        let budget = nulix::renderer::output_budget(self.last_frame_at, Instant::now());
+        let more = nulix::renderer::drain_within_budget(budget, || {
+            let Some(bytes) = self
+                .panes
+                .get(&pane_id)
+                .and_then(|pane| pane.pty.try_read())
+            else {
+                return false;
+            };
+            changed = true;
+            if let Some(pane) = self.panes.get_mut(&pane_id) {
                 pane.graphics.receive(&bytes);
             }
+            self.apply_segments(pane_id);
+            true
+        });
+        if more {
+            // winit hands user events to the loop once per iteration, so this
+            // one arrives after the frame requested below has been drawn.
+            let _ = self.proxy.send_event(UserEvent::PtyOutput(pane_id));
         }
-        self.apply_segments(pane_id);
         if self.focused_pane_id() == Some(pane_id) {
             self.refresh_window_title();
         }

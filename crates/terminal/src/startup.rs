@@ -48,6 +48,7 @@ impl TerminalWindow {
             next_exit_poll: now,
             retry_redraw_at: None,
             running_tick_at: None,
+            last_frame_at: Instant::now(),
             occluded: false,
             redraw_pending: false,
             cursor_position: PhysicalPosition::new(0.0, 0.0),

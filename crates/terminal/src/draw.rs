@@ -445,26 +445,17 @@ fn prepare_pane_text(
     gpu.glyph_keys.clear();
     let metrics = Metrics::new(gpu.font_size, gpu.cell_height);
     for &(row, column) in &gpu.glyph_positions {
-        let cell = cells[row][column];
-        let key = GlyphKey {
-            character: cell.character,
-            foreground: cell.foreground,
-            bold: cell.bold,
-            width_cells: unicode_cell_width(cell.character).max(1),
-        };
+        let key = GlyphKey::for_cell(&cells[row][column]);
         let font_system = &mut gpu.font_system;
         let cell_width = gpu.cell_width;
         let cell_height = gpu.cell_height;
         gpu.glyph_buffers.ensure(&key, || {
-            let [r, g, b] = key.foreground;
-            let attrs = Attrs::new()
-                .family(Family::Monospace)
-                .color(Color::rgb(r, g, b))
-                .weight(if key.bold {
-                    Weight::BOLD
-                } else {
-                    Weight::NORMAL
-                });
+            // No colour: the text area's `default_color` colours the glyph.
+            let attrs = Attrs::new().family(Family::Monospace).weight(if key.bold {
+                Weight::BOLD
+            } else {
+                Weight::NORMAL
+            });
             let mut text = [0; 4];
             shape_text_buffer(
                 font_system,
@@ -495,14 +486,17 @@ fn prepare_pane_text(
         .glyph_positions
         .iter()
         .zip(&gpu.glyph_keys)
-        .map(|(&(row, column), key)| TextArea {
-            buffer: glyph_buffers.get(key).expect("glyph shaped this frame"),
-            left: rect.x as f32 + column as f32 * gpu.cell_width,
-            top: rect.y as f32 + row as f32 * gpu.cell_height,
-            scale: 1.0,
-            bounds: pane_bounds,
-            default_color: Color::rgb(220, 220, 220),
-            custom_glyphs: &[],
+        .map(|(&(row, column), key)| {
+            let [r, g, b] = cells[row][column].foreground;
+            TextArea {
+                buffer: glyph_buffers.get(key).expect("glyph shaped this frame"),
+                left: rect.x as f32 + column as f32 * gpu.cell_width,
+                top: rect.y as f32 + row as f32 * gpu.cell_height,
+                scale: 1.0,
+                bounds: pane_bounds,
+                default_color: Color::rgb(r, g, b),
+                custom_glyphs: &[],
+            }
         })
         .chain(meta.iter().map(|text| {
             let [r, g, b] = text.color;

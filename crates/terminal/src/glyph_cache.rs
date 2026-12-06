@@ -7,8 +7,8 @@
 //! without a font system.
 //!
 //! Rules:
-//! - A value is keyed by everything that affects its shaping and drawing
-//!   ([`GlyphKey`] for grid cells, [`TextKey`] for chrome and card text).
+//! - A value is keyed by everything that affects its shaping ([`GlyphKey`] for
+//!   grid cells, coloured when drawn; [`TextKey`] for chrome and card text).
 //! - All values are dropped when the font metrics change ([`FontMetricsKey`]),
 //!   because a shaped buffer keeps the metrics it was built with.
 //! - After a frame, when more than `capacity` values are held, the least
@@ -24,14 +24,26 @@ pub const GLYPH_CAPACITY: usize = 4096;
 /// Cache bound for chrome, help and card meta text runs.
 pub const TEXT_CAPACITY: usize = 256;
 
-/// Everything that changes how one grid cell's glyph is shaped and drawn.
+/// Everything that changes how one grid cell's glyph is shaped. The colour is
+/// not part of it: glyphs are shaped without one and coloured when drawn, so
+/// output with many colours (24-bit gradients, `ls --color`) reuses one shaped
+/// buffer per character instead of shaping every coloured cell again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GlyphKey {
     pub character: char,
-    pub foreground: [u8; 3],
     pub bold: bool,
     /// Width of the cell in columns (2 for wide characters); sets the buffer width.
     pub width_cells: usize,
+}
+
+impl GlyphKey {
+    pub fn for_cell(cell: &nulix::renderer::RenderCell) -> Self {
+        Self {
+            character: cell.character,
+            bold: cell.bold,
+            width_cells: nulix::renderer::unicode_cell_width(cell.character).max(1),
+        }
+    }
 }
 
 /// Everything that changes how one chrome or card text run is shaped and drawn.
@@ -159,7 +171,6 @@ mod tests {
     fn glyph(character: char) -> GlyphKey {
         GlyphKey {
             character,
-            foreground: [220, 220, 220],
             bold: false,
             width_cells: 1,
         }
@@ -186,10 +197,26 @@ mod tests {
     }
 
     #[test]
-    fn colour_weight_and_width_are_part_of_the_key() {
+    fn cells_that_differ_only_in_colour_share_one_glyph() {
+        let red = nulix::renderer::RenderCell {
+            character: 'x',
+            foreground: [255, 0, 0],
+            background: [0, 0, 0],
+            bold: false,
+            cursor: false,
+        };
+        let green = nulix::renderer::RenderCell {
+            foreground: [0, 255, 0],
+            ..red
+        };
+        assert_eq!(GlyphKey::for_cell(&red), GlyphKey::for_cell(&green));
+        assert_eq!(GlyphKey::for_cell(&red).width_cells, 1);
+    }
+
+    #[test]
+    fn weight_and_width_are_part_of_the_key() {
         let base = GlyphKey {
             character: '日',
-            foreground: [255, 0, 0],
             bold: true,
             width_cells: 2,
         };
@@ -197,10 +224,6 @@ mod tests {
         cache.begin_frame(metrics());
         let variants = [
             base,
-            GlyphKey {
-                foreground: [0, 255, 0],
-                ..base
-            },
             GlyphKey {
                 bold: false,
                 ..base
@@ -213,7 +236,7 @@ mod tests {
         for (index, key) in variants.iter().enumerate() {
             cache.ensure(key, || index);
         }
-        assert_eq!(cache.len(), 4);
+        assert_eq!(cache.len(), 3);
         for (index, key) in variants.iter().enumerate() {
             assert_eq!(cache.get(key), Some(&index));
         }

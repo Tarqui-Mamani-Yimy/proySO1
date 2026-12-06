@@ -26,6 +26,54 @@ mod tests {
         );
     }
 
+    /// A child that writes much more than the output queue holds.
+    fn spawn_flood() -> Pty {
+        Pty::spawn_with_args(
+            "/bin/sh",
+            ["-c", "head -c 40000000 /dev/zero | tr '\\0' x; exit 0"],
+            Path::new("/"),
+            80,
+            24,
+        )
+        .expect("spawn flood")
+    }
+
+    #[test]
+    fn output_queue_is_bounded_so_a_slow_ui_throttles_the_child() {
+        let mut pty = spawn_flood();
+        thread::sleep(Duration::from_millis(800));
+        assert!(
+            pty.try_wait().unwrap().is_none(),
+            "the child must block while nobody drains its output"
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut received = 0usize;
+        while pty.try_wait().unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "draining must let the child finish"
+            );
+            for chunk in pty.drain_output() {
+                received += chunk.len();
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(received > OUTPUT_QUEUE_BYTES);
+    }
+
+    #[test]
+    fn dropping_a_pty_with_a_full_output_queue_stops_its_reader_quickly() {
+        let pty = spawn_flood();
+        thread::sleep(Duration::from_millis(300));
+        let start = Instant::now();
+        drop(pty);
+        assert!(
+            start.elapsed() < Duration::from_millis(95),
+            "teardown waited {:?} for a reader blocked on the full queue",
+            start.elapsed()
+        );
+    }
+
     #[test]
     fn streams_input_resizes_and_observes_exit() {
         let mut pty = Pty::spawn("/bin/sh", Path::new("/"), 80, 24).unwrap();
@@ -394,6 +442,15 @@ pub(crate) fn test_shellux_executable() -> Option<PathBuf> {
         })
 }
 
+/// Bytes read from the PTY in one chunk.
+const READ_CHUNK_BYTES: usize = 64 * 1024;
+/// Chunks queued for the UI at most (1 MiB). When the queue is full the reader
+/// stops reading, the kernel PTY buffer fills and the child blocks in `write`,
+/// so a program such as `cat` runs at the speed the window consumes output.
+const OUTPUT_QUEUE_CHUNKS: usize = 16;
+#[cfg(test)]
+const OUTPUT_QUEUE_BYTES: usize = READ_CHUNK_BYTES * OUTPUT_QUEUE_CHUNKS;
+
 /// A headless child process attached to a portable pseudo-terminal.
 pub struct Pty {
     child: Box<dyn Child + Send + Sync>,
@@ -445,7 +502,7 @@ impl Pty {
         let (child, (writer, output, reader)) = setup_spawned_child(child, session_id, || {
             let reader = pair.master.try_clone_reader().map_err(other_io)?;
             let writer = pair.master.take_writer().map_err(other_io)?;
-            let (sender, output) = mpsc::channel();
+            let (sender, output) = mpsc::sync_channel(OUTPUT_QUEUE_CHUNKS);
             let reader = thread::Builder::new()
                 .name("nulix-pty-reader".into())
                 .spawn(move || read_output(reader, sender))?;
@@ -558,7 +615,7 @@ impl Pty {
         let (child, (writer, output, reader)) = setup_spawned_child(child, session_id, || {
             let reader = pair.master.try_clone_reader().map_err(other_io)?;
             let writer = pair.master.take_writer().map_err(other_io)?;
-            let (sender, output) = mpsc::channel();
+            let (sender, output) = mpsc::sync_channel(OUTPUT_QUEUE_CHUNKS);
             let reader = thread::Builder::new()
                 .name("nulix-pty-reader".into())
                 .spawn(move || read_output_notified(reader, sender, notify))?;
@@ -638,7 +695,10 @@ impl Drop for Pty {
         if let Some(reader) = self.reader.take() {
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
             while !reader.is_finished() && std::time::Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                // A reader blocked on the full output queue only sees EOF once
+                // it can hand over its chunk, so discard queued output.
+                while self.output.try_recv().is_ok() {}
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
             if reader.is_finished() {
                 let _ = reader.join();
@@ -880,8 +940,8 @@ fn session_process_groups(session: libc::pid_t) -> Vec<libc::pid_t> {
         .collect()
 }
 
-fn read_output(mut reader: Box<dyn Read + Send>, sender: mpsc::Sender<Vec<u8>>) {
-    let mut buffer = [0u8; 4096];
+fn read_output(mut reader: Box<dyn Read + Send>, sender: mpsc::SyncSender<Vec<u8>>) {
+    let mut buffer = vec![0u8; READ_CHUNK_BYTES];
     loop {
         match reader.read(&mut buffer) {
             Ok(0) | Err(_) => break,
@@ -896,10 +956,10 @@ fn read_output(mut reader: Box<dyn Read + Send>, sender: mpsc::Sender<Vec<u8>>) 
 
 fn read_output_notified(
     mut reader: Box<dyn Read + Send>,
-    sender: mpsc::Sender<Vec<u8>>,
+    sender: mpsc::SyncSender<Vec<u8>>,
     notify: impl Fn(),
 ) {
-    let mut buffer = [0u8; 4096];
+    let mut buffer = vec![0u8; READ_CHUNK_BYTES];
     loop {
         match reader.read(&mut buffer) {
             Ok(0) | Err(_) => {
@@ -962,7 +1022,7 @@ mod notification_tests {
     #[test]
     fn reader_notifies_after_data_and_after_eof_or_error() {
         let (events, received) = mpsc::channel();
-        let (output, chunks) = mpsc::channel();
+        let (output, chunks) = mpsc::sync_channel(super::OUTPUT_QUEUE_CHUNKS);
         read_output_notified(Box::new(Cursor::new(b"data")), output, || {
             events.send(()).unwrap()
         });
@@ -974,7 +1034,7 @@ mod notification_tests {
         );
 
         let (events, received) = mpsc::channel();
-        let (output, _chunks) = mpsc::channel();
+        let (output, _chunks) = mpsc::sync_channel(super::OUTPUT_QUEUE_CHUNKS);
         read_output_notified(Box::new(FailingReader), output, || events.send(()).unwrap());
         assert_eq!(
             received.try_iter().count(),

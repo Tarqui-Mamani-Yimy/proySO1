@@ -430,11 +430,53 @@ pub fn unicode_cell_width(character: char) -> usize {
     }
 }
 
+/// The dot bits of a braille pattern (U+2800-U+28FF), or `None` for any
+/// other character. Braille cells are drawn as dots by the renderer instead
+/// of the font, because many monospace fonts draw all eight positions of
+/// every pattern (the unset ones hollow), which turns braille art into a grid.
+pub fn braille_dot_mask(character: char) -> Option<u8> {
+    let code = character as u32;
+    (0x2800..=0x28ff)
+        .contains(&code)
+        .then(|| (code - 0x2800) as u8)
+}
+
+/// The dots of braille `mask` as `[x0, y0, x1, y1]` in cell-local pixels.
+/// Unicode numbers the dots 1-2-3-7 down the left column and 4-5-6-8 down
+/// the right one; bit N is dot N+1. Each dot is a whole-pixel square centred
+/// in its eighth of the cell, at least one pixel wide.
+pub fn braille_dot_rects(mask: u8, cell_width: f32, cell_height: f32) -> Vec<[f32; 4]> {
+    const DOTS: [(u8, u8); 8] = [
+        (0, 0),
+        (0, 1),
+        (0, 2),
+        (1, 0),
+        (1, 1),
+        (1, 2),
+        (0, 3),
+        (1, 3),
+    ];
+    let (column_width, row_height) = (cell_width / 2.0, cell_height / 4.0);
+    let size = (column_width.min(row_height) * 0.6).round().max(1.0);
+    DOTS.iter()
+        .enumerate()
+        .filter(|(bit, _)| mask & (1 << bit) != 0)
+        .map(|(_, &(column, row))| {
+            let x0 = (column as f32 * column_width + (column_width - size) / 2.0).round();
+            let y0 = (row as f32 * row_height + (row_height - size) / 2.0).round();
+            [x0, y0, x0 + size, y0 + size]
+        })
+        .collect()
+}
+
 pub fn collect_glyph_positions(rows: &[Vec<RenderCell>], positions: &mut Vec<(usize, usize)>) {
     positions.clear();
     for (row, cells) in rows.iter().enumerate() {
         for (column, cell) in cells.iter().enumerate() {
-            if !cell.character.is_whitespace() && cell.character != '\0' {
+            if !cell.character.is_whitespace()
+                && cell.character != '\0'
+                && braille_dot_mask(cell.character).is_none()
+            {
                 positions.push((row, column));
             }
         }
@@ -1006,6 +1048,58 @@ mod tests {
         let mut positions = Vec::new();
         collect_glyph_positions(&rows, &mut positions);
         assert_eq!(positions, [(0, 0), (0, 1), (0, 3), (0, 4)]);
+    }
+
+    #[test]
+    fn renderer_leaves_braille_patterns_out_of_font_glyphs() {
+        let rows = vec![
+            "a⠁⣿\u{2800}b"
+                .chars()
+                .map(|character| RenderCell {
+                    character,
+                    foreground: [255; 3],
+                    background: [0; 3],
+                    bold: false,
+                    cursor: false,
+                })
+                .collect(),
+        ];
+        let mut positions = Vec::new();
+        collect_glyph_positions(&rows, &mut positions);
+        assert_eq!(positions, [(0, 0), (0, 4)]);
+        assert_eq!(braille_dot_mask('⠁'), Some(0x01));
+        assert_eq!(braille_dot_mask('⣿'), Some(0xff));
+        assert_eq!(braille_dot_mask('\u{2800}'), Some(0));
+        assert_eq!(braille_dot_mask('a'), None);
+        assert_eq!(braille_dot_mask('\u{2900}'), None);
+    }
+
+    #[test]
+    fn renderer_places_braille_dots_on_a_two_by_four_grid() {
+        // 10x20 cell: columns of 5 px, rows of 5 px; dots 3 px, centred.
+        assert_eq!(braille_dot_rects(0, 10.0, 20.0), Vec::<[f32; 4]>::new());
+        assert_eq!(braille_dot_rects(0x01, 10.0, 20.0), [[1.0, 1.0, 4.0, 4.0]]);
+        // Bit 7 is the bottom-right dot.
+        assert_eq!(
+            braille_dot_rects(0x80, 10.0, 20.0),
+            [[6.0, 16.0, 9.0, 19.0]]
+        );
+        // Bits 0-2 run down the left column, bit 6 below them, 3-5 and 7 on the right.
+        let positions = |mask| {
+            braille_dot_rects(mask, 10.0, 20.0)
+                .iter()
+                .map(|rect| ((rect[0] / 5.0) as u8, (rect[1] / 5.0) as u8))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(positions(0x47), [(0, 0), (0, 1), (0, 2), (0, 3)]);
+        assert_eq!(positions(0xb8), [(1, 0), (1, 1), (1, 2), (1, 3)]);
+        assert_eq!(braille_dot_rects(0xff, 10.0, 20.0).len(), 8);
+        // A tiny cell still draws one-pixel dots.
+        assert!(
+            braille_dot_rects(0xff, 2.0, 4.0)
+                .iter()
+                .all(|rect| rect[2] - rect[0] >= 1.0 && rect[3] - rect[1] >= 1.0)
+        );
     }
 
     #[test]

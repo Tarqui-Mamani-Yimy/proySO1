@@ -660,7 +660,11 @@ cell and pane; chrome, help and card-meta text runs are cached the same way. Bot
 caches drop everything when font metrics change and are trimmed to their bound
 (4096 glyphs, 256 runs) by least-recent use, keeping what the last frame showed.
 Classic mode skips default-background cell rects unless a kitty image sits beneath
-the cell backgrounds. `Ctrl+Shift+D`
+the cell backgrounds.
+Braille patterns (U+2800-U+28FF) are drawn by nulix itself as whole-pixel square
+dots in the cell's foreground colour, on a two-by-four grid with the cell
+backgrounds, and never by the font: many monospace fonts draw all eight positions
+of every pattern (the unset ones hollow), which turns braille art into a grid. `Ctrl+Shift+D`
 splits right, `Ctrl+Shift+E` splits down, `Ctrl+Shift+W` closes the focused pane,
 and `Ctrl+Alt+Arrow` moves focus by geometry. On macOS, use `Cmd+Shift+D/E/W`
 and `Cmd+Option+Arrow`. Tabs use a single-row bar at the top only while more

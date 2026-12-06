@@ -112,6 +112,7 @@ impl TerminalWindow {
             // the cell backgrounds must be covered.
             let skip_default_background = up_cards || buckets.under_background.is_empty();
             push_cell_backgrounds(gpu, &cells, layout.rect, palette, skip_default_background);
+            push_braille_dots(gpu, &cells, layout.rect);
             let background_vertices = gpu.vertices.len();
             // Up mode draws cards instead of the classic block markers.
             if !up_cards {
@@ -329,6 +330,36 @@ fn push_cell_backgrounds(
                 height,
                 cell.background,
             );
+        }
+    }
+}
+
+/// Braille patterns drawn as dots in their foreground colour, with the cell
+/// backgrounds and before the text (the font never draws them, see
+/// `nulix::renderer::braille_dot_mask`).
+fn push_braille_dots(gpu: &mut GpuState, cells: &[Vec<nulix::renderer::RenderCell>], rect: Rect) {
+    let (width, height) = (gpu.config.width as f32, gpu.config.height as f32);
+    for (row, line) in cells.iter().enumerate() {
+        for (column, cell) in line.iter().enumerate() {
+            let Some(mask) = nulix::renderer::braille_dot_mask(cell.character) else {
+                continue;
+            };
+            let left = rect.x as f32 + column as f32 * gpu.cell_width;
+            let top = rect.y as f32 + row as f32 * gpu.cell_height;
+            for [x0, y0, x1, y1] in
+                nulix::renderer::braille_dot_rects(mask, gpu.cell_width, gpu.cell_height)
+            {
+                push_overlay_rect(
+                    &mut gpu.vertices,
+                    (left + x0).round(),
+                    (top + y0).round(),
+                    (left + x0).round() + (x1 - x0),
+                    (top + y0).round() + (y1 - y0),
+                    width,
+                    height,
+                    cell.foreground,
+                );
+            }
         }
     }
 }

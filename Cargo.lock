@@ -1374,7 +1374,7 @@ dependencies = [
 
 [[package]]
 name = "nulix"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "alacritty_terminal",
  "arboard",
@@ -1396,7 +1396,7 @@ dependencies = [
 
 [[package]]
 name = "nulix-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "alacritty_terminal",
  "base64",
@@ -2340,7 +2340,7 @@ checksum = "dc6fe69c597f9c37bfeeeeeb33da3530379845f10be461a66d16d03eca2ded77"
 
 [[package]]
 name = "shellux"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "epsh",
  "libc",
@@ -2354,7 +2354,7 @@ dependencies = [
 
 [[package]]
 name = "shellux-vault"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "shlex"
